@@ -386,8 +386,8 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #cuaTv li { padding:.7vw 0; border-top:1px solid var(--vora); font-size:1.05vw; }
 #cuaTv b { display:block; font-size:1.4vw; }
 #cuaTv span { color:var(--fluix); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-#mandos { display:flex; gap:.6vw; }
-#mandos button { flex:1; padding:.6vw; font-size:.95vw; min-height:0; }
+#mandos { display:grid; grid-template-columns:1fr 1fr; gap:.6vw; }
+#mandos button { padding:.6vw; font-size:.95vw; min-height:0; }
 </style>
 </head>
 <body>
@@ -423,7 +423,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 <main class="pagina">
   <h1>Karaoke</h1>
   <p style="margin-bottom:18px">Obre la pantalla de la tele a l'ordinador que hi tinguis connectat. Des del mòbil pots demanar cançons i manar sobre la cua.</p>
-  <p class="fila"><a class="boto" href="?tv">Pantalla de la tele</a> <a class="boto suau" href="?s=<?= htmlspecialchars($d['codi']) ?>">Mòbil</a></p>
+  <p class="fila"><a class="boto" href="?tv"><?= $d['ara'] || $d['cua'] || $d['fetes'] ? 'Continua la partida' : 'Pantalla de la tele' ?></a> <a class="boto suau" href="?s=<?= htmlspecialchars($d['codi']) ?>">Mòbil</a></p>
   <h2>Clau de YouTube</h2>
   <form id="fClau"><div class="fila"><input id="clau" aria-label="Clau de YouTube" autocomplete="off" spellcheck="false" placeholder="<?= $d['clau'] !== '' ? 'Ja n\'hi ha una. Escriu per canviar-la' : 'Enganxa la clau' ?>" required><button>Desa</button></div></form>
   <h2>Festa nova</h2>
@@ -471,7 +471,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
     <div id="qr"></div><div class="crida">Escaneja i demana cançó</div>
     <div id="jugadors"></div>
     <ol id="cuaTv"></ol>
-    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bPle">Pantalla completa</button></div>
+    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bPle">Pantalla completa</button><button class="suau" id="bSurt">Surt</button></div>
   </aside>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
@@ -657,6 +657,10 @@ if (VISTA === 'tv') {
   $('bSalta').onclick = () => { if (estat && estat.ara && fase !== 'parat') seguent(); };
   $('bPausa').onclick = () => { if (fase === 'canta') yt.getPlayerState() === 2 ? yt.playVideo() : yt.pauseVideo(); };
   $('bPle').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => avis('Prem F11 per a la pantalla completa.'));
+  $('bSurt').onclick = () => {
+    if (fase !== 'parat' && !confirm('Vols sortir a la pàgina d\'inici?\n\nLa partida queda desada: hi podràs tornar amb els mateixos jugadors, cua i notes.')) return;
+    location.href = location.pathname;
+  };
   if (navigator.wakeLock) { const w = () => navigator.wakeLock.request('screen').catch(() => {}); w(); document.addEventListener('visibilitychange', () => { if (!document.hidden) w(); }); }
   volta();
 }
