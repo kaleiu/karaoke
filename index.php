@@ -93,7 +93,7 @@ function avatar(array $d, string $qui): string {
 /** Mitjana de totes les cançons puntuades de cada nom, inclosa la que s'acaba de cantar. */
 function classificacio(array $d): array {
     $fetes = $d['fetes'];
-    if (!empty($d['ara']['fi'])) $fetes[] = ['qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara'])];
+    if (!empty($d['ara']['rev'])) $fetes[] = ['qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara'])];
     $per = [];
     foreach ($fetes as $x) {
         if ($x['nota'] === null) continue;
@@ -318,6 +318,12 @@ function api(string $accio, array $p): array {
                 return estat($d, $mobil);
             });
 
+        case 'revela': // la tele ensenya la nota: ja pot entrar a la classificació
+            return dades(function (&$d) use ($p, $mobil) {
+                if ($d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) $d['ara']['rev'] = true;
+                return estat($d, $mobil);
+            });
+
         case 'orella':
             return dades(function (&$d) use ($p, $mobil) {
                 if (!empty($p['on'])) $d['orella'] = $mobil;
@@ -444,10 +450,16 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #cartell .sota { font-size:2.1vw; max-width:60vw; }
 #cartell button { font-size:1.8vw; padding:1.2vw 2.6vw; }
 #lateral { padding:1.4vw; display:flex; flex-direction:column; gap:1.1vw; min-height:0; }
-#qr { background:#fff; border-radius:1vw; padding:.8vw; }
+#entrada { display:flex; align-items:center; gap:1vw; flex:none; }
+#qr { background:#fff; border-radius:.7vw; padding:.4vw; width:10vw; flex:none; }
 #qr svg { display:block; width:100%; height:auto; }
-#lateral .crida { font-size:1.35vw; font-weight:800; text-align:center; }
-#jugadors { font-size:1.05vw; color:var(--fluix); text-align:center; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; flex:none; }
+#lateral .crida { font-size:1.35vw; font-weight:800; }
+#jugadors { list-style:none; padding:0; flex:1; min-height:0; overflow:hidden; align-content:start; display:grid; grid-template-columns:minmax(0,1fr); }
+#jugadors li { display:flex; gap:.5vw; align-items:baseline; font-size:1.45vw; line-height:1.3; padding:.3vw 0; border-bottom:1px solid var(--pla); }
+#jugadors span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+#jugadors b { color:var(--groc); font-variant-numeric:tabular-nums; }
+#jugadors.molts { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:1vw; }
+#jugadors.molts li { font-size:1.1vw; padding:.35vw 0; }
 #cAv { font-size:9vw; line-height:1; }
 #cClas { list-style:none; padding:0; width:52vw; }
 #cClas li { display:flex; gap:1.4vw; align-items:baseline; font-size:2.3vw; padding:.7vw 0; border-bottom:1px solid var(--vora); text-align:left; }
@@ -455,9 +467,10 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #cClas i { font-style:normal; font-weight:800; color:var(--groc); }
 #cClas li:first-child { font-size:3.2vw; }
 #cartell.clas .gran { font-size:3.6vw; color:var(--crema); }
-#cuaTv { list-style:none; padding:0; flex:1; min-height:0; overflow:hidden; }
-#cuaTv li { padding:.7vw 0; border-top:1px solid var(--vora); font-size:1.05vw; }
-#cuaTv b { display:block; font-size:1.4vw; }
+#cuaTv { list-style:none; padding:0; flex:none; }
+#cuaTv li { padding:.45vw 0; border-top:1px solid var(--vora); font-size:1.05vw; }
+#cuaTv .cap { border:0; padding:0 0 .3vw; color:var(--fluix); font-weight:600; }
+#cuaTv b { display:block; font-size:1.25vw; }
 #cuaTv span { color:var(--fluix); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #mandos { display:grid; grid-template-columns:1fr 1fr; gap:.6vw; }
 #mandos button { padding:.6vw; font-size:.95vw; min-height:0; }
@@ -552,8 +565,8 @@ label { display:block; font-weight:600; margin-bottom:6px; }
     <div id="cartell"><div class="sobre" id="cSobre"></div><div id="cAv"></div><div class="gran" id="cGran">Karaoke</div><ol id="cClas" hidden></ol><div class="sota" id="cSota">Prem per activar el so i la reproducció automàtica</div><button id="bComenca">Comença</button></div>
   </div>
   <aside id="lateral">
-    <div id="qr"></div><div class="crida">Escaneja i demana cançó</div>
-    <div id="jugadors"></div>
+    <div id="entrada"><div id="qr"></div><div class="crida">Escaneja i demana cançó</div></div>
+    <ol id="jugadors"></ol>
     <ol id="cuaTv"></ol>
     <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bPle">Pantalla completa</button><button class="suau" id="bSurt">Surt</button></div>
   </aside>
@@ -779,17 +792,18 @@ if (VISTA === 'mobil') {
     if (sessio && a.ini && !sessio.ini) { sessio.ini = true; sessio.mostres = []; } // fora el que s'ha sentit abans de la cançó
     if (mic && !estat.soc && !canta) tancaMic();
 
-    $('sMaq').hidden = !(canta || estat.soc || resultat);
+    const res = estat.falta ? null : resultat;
+    $('sMaq').hidden = !(canta || estat.soc || res);
     $('bMaq').hidden = !!mic || !(canta || estat.soc);
     $('bMaq').textContent = estat.soc ? 'Activa el micro' : 'Puntua\'m amb el mòbil';
     $('mNivell').hidden = !mic;
-    $('mDet').hidden = !(resultat && resultat.nota);
-    if (canta || (estat.soc && !resultat)) {
+    $('mDet').hidden = !(res && res.nota);
+    if (canta || (estat.soc && !res)) {
       $('mTit').textContent = estat.soc ? (canta && mic ? 'Escoltant ' + a.qui : 'Mòbil fix') : 'Et toca!';
       $('mTxt').textContent = !mic ? (estat.soc ? 'El micro està apagat. Activa\'l per puntuar les cançons.' : 'Si vols que l\'app et posi nota, activa el micro i aguanta el mòbil a prop de la boca mentre cantes. No es grava res.')
-        : estat.soc ? (canta ? 'Deixa\'m davant l\'altaveu de la veu fins que acabi la cançó.' : 'A punt. Deixa\'m davant l\'altaveu de la veu, endollat i amb la pantalla encesa.')
+        : estat.soc ? (canta ? 'Deixa\'m davant l\'altaveu de la veu fins que acabi la cançó.' : estat.falta ? 'Vota la cançó aquí sota i torna\'m a deixar davant l\'altaveu.' : 'A punt. Deixa\'m davant l\'altaveu de la veu, endollat i amb la pantalla encesa.')
         : 'T\'escolto. Aguanta el mòbil a prop de la boca i no bloquegis la pantalla.';
-    } else if (resultat) {
+    } else if (res) {
       $('mTit').textContent = 'La màquina diu';
       $('mTxt').textContent = resultat.nota ? resultat.qui + ': ' + nota(resultat.nota) : 'No he sentit prou ' + resultat.qui + ' per posar-hi nota. Acosta més el mòbil la propera vegada.';
       if (resultat.nota) $('mDet').replaceChildren(...resultat.det.map(([n, x]) => el('li', {}, el('span', { textContent:n }), el('b', { textContent:Math.round(x * 100) + '%' }))));
@@ -866,6 +880,8 @@ if (VISTA === 'tv') {
     }, revela);
   }
   function revela() {
+    const q = qid;
+    api('revela', { qid:q }).then(e => { if (fase === 'nota' && qid === q) rep(e); }).catch(() => {});
     compte(16, n => { const a = estat.ara; if (!a) return;
       const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : 'Vota des del mòbil';
       if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
@@ -876,6 +892,16 @@ if (VISTA === 'tv') {
       else cartell('Un aplaudiment per a', a.qui, seg, a.av);
     }, seguent);
   }
+  /* Tothom, de més a menys nota; si no hi caben, la llista va passant pàgina */
+  function pintaJug() {
+    const amb = estat.classificacio, tenen = new Set(amb.map(x => x.qui.toLowerCase()));
+    const tots = amb.concat(estat.jugadors.map((n, i) => ({ qui:n, av:estat.avatars[i], nota:null })).filter(x => !tenen.has(x.qui.toLowerCase())));
+    const alt = $('jugadors').clientHeight, files = vw => Math.max(1, Math.floor(alt / (innerWidth * vw)));
+    const molts = tots.length > files(.0262), caben = molts ? 2 * files(.0226) : files(.0262), pag = Math.floor(Date.now() / 8000) % Math.max(1, Math.ceil(tots.length / caben));
+    $('jugadors').className = molts ? 'molts' : '';
+    $('jugadors').replaceChildren(...tots.slice(pag * caben, (pag + 1) * caben).map(x =>
+      el('li', {}, el('span', { textContent:x.av + ' ' + x.qui }), el('b', { textContent:x.nota === null ? '–' : nota(x.nota) }))));
+  }
   async function seguent() {
     if (ocupat) return;
     ocupat = true; torn++; clearInterval(rellotge);
@@ -885,10 +911,10 @@ if (VISTA === 'tv') {
   }
   function rep(e) {
     estat = e; pintaQr(e.codi);
-    const caben = 7;
-    $('cuaTv').replaceChildren(...e.cua.slice(0, caben).map(x => el('li', {}, el('b', { textContent:x.av + ' ' + x.qui }), el('span', { textContent:x.titol }))),
+    const caben = 3;
+    $('cuaTv').replaceChildren(...(e.cua.length ? [el('li', { className:'cap', textContent:'Després' })] : []), ...e.cua.slice(0, caben).map(x => el('li', {}, el('b', { textContent:x.av + ' ' + x.qui }), el('span', { textContent:x.titol }))),
       ...(e.cua.length > caben ? [el('li', { textContent:'i ' + (e.cua.length - caben) + ' més' })] : []));
-    $('jugadors').textContent = e.jugadors.length ? llistaJug(e) : '';
+    pintaJug();
     if (fase === 'parat') return;
     if (e.ara) { if (e.ara.qid !== qid) intro(e.ara); return; }
     if (qid || fase !== 'espera') { clearInterval(rellotge); yt.stopVideo(); }
