@@ -3,14 +3,14 @@
 declare(strict_types=1);
 
 const RONDES = [
-    1 => ['nom' => 'Escalfament', 'text' => 'Cadascú canta la cançó que ha triat.'],
-    2 => ['nom' => 'La tria el rival', 'text' => 'Surten 3 èxits i els rivals voten quin et toca. Dos minuts per cançó.'],
+    1 => ['nom' => 'Escalfament', 'text' => 'Cadascú canta la cançó que ha triat. Dos minuts per cançó, a totes les rondes.'],
+    2 => ['nom' => 'La tria el rival', 'text' => 'Surten 3 èxits i els rivals voten quin et toca.'],
     3 => ['nom' => 'Duets a sorteig', 'text' => 'L\'app fa els grups i cada grup tria la seva cançó. Tots s\'emporten la mateixa nota.'],
     4 => ['nom' => 'Repte secret', 'text' => 'Canta la teva cançó fent el que digui la pantalla. A mitja cançó, el repte canvia! Només compta el vot del públic.'],
     5 => ['nom' => 'Gran final', 'text' => 'Cançó lliure i punts dobles. Comença qui va últim.'],
 ];
 const RANURES = [1, 4, 5];             // rondes on cadascú tria la seva cançó
-const TALL = [2 => 120, 3 => 120, 4 => 120]; // segons
+const TALL = [1 => 120, 2 => 120, 3 => 120, 4 => 120, 5 => 120]; // segons
 
 const EXITS_ES = ['Mecano – Hijo de la Luna', 'Mecano – Me cuesta tanto olvidarte', 'Alaska y Dinarama – A quién le importa',
     'Nino Bravo – Libre', 'Nino Bravo – Un beso y una flor', 'Raphael – Mi gran noche', 'Rocío Jurado – Como una ola',
