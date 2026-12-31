@@ -124,6 +124,13 @@ function baixa(string $url): array {
     return [$codi, json_decode((string)$cos, true)];
 }
 
+/** Més «m'agrada» primer; els que no diuen que siguin karaoke van darrere, per molt populars que siguin. */
+function per_likes(array $r): array {
+    $kar = fn($x) => (int)preg_match('/karaoke|instrumental|sing.?along|backing|playback|sin voz/iu', $x['titol'] . ' ' . $x['canal']);
+    usort($r, fn($a, $b) => [$kar($b), $b['likes'] ?? -1] <=> [$kar($a), $a['likes'] ?? -1]);
+    return $r;
+}
+
 /** Aquest mòbil és d'algú que canta la cançó? */
 function canta(array $x, string $mobil): bool {
     return $mobil !== '' && (isset($x['jug']) ? in_array('m' . $mobil, $x['jug'], true) : $x['mobil'] === $mobil);
@@ -135,10 +142,10 @@ function cerca_yt(array $d, string $q): array {
     if ($q === '') throw new Avis('Escriu una cançó o un artista.');
     if ($d['clau'] === '') throw new Avis('El cercador no està activat. Enganxa un enllaç de YouTube.');
     if (!preg_match('/karaoke/i', $q)) $q .= ' karaoke';
-    $k = 'c' . md5(strtolower($q));
+    $k = 'l' . md5(strtolower($q));
     if (isset($d['cerques'][$k])) return $d['cerques'][$k];
     [$codi, $j] = baixa('https://www.googleapis.com/youtube/v3/search?' . http_build_query([
-        'part' => 'snippet', 'type' => 'video', 'videoEmbeddable' => 'true', 'maxResults' => 15, 'q' => $q, 'key' => $d['clau'],
+        'part' => 'snippet', 'type' => 'video', 'videoEmbeddable' => 'true', 'maxResults' => 25, 'q' => $q, 'key' => $d['clau'],
     ]));
     if ($codi !== 200) {
         $motiu = $j['error']['errors'][0]['reason'] ?? '';
@@ -153,14 +160,18 @@ function cerca_yt(array $d, string $q): array {
                 'canal' => html_entity_decode($i['snippet']['channelTitle'], ENT_QUOTES | ENT_HTML5, 'UTF-8')];
     }
     if ($r) {
-        [$codi, $j] = baixa('https://www.googleapis.com/youtube/v3/videos?' . http_build_query(['part' => 'status,contentDetails', 'id' => implode(',', array_column($r, 'id')), 'key' => $d['clau']]));
+        [$codi, $j] = baixa('https://www.googleapis.com/youtube/v3/videos?' . http_build_query(['part' => 'status,contentDetails,statistics', 'id' => implode(',', array_column($r, 'id')), 'key' => $d['clau']]));
         if ($codi === 200 && !empty($j['items'])) {
             $bons = [];
+            $likes = [];
             foreach ($j['items'] as $v) {
                 $reg = $v['contentDetails']['regionRestriction'] ?? [];
                 if (($v['status']['embeddable'] ?? true) && !in_array('ES', $reg['blocked'] ?? [], true) && (!isset($reg['allowed']) || in_array('ES', $reg['allowed'], true))) $bons[] = $v['id'];
+                $likes[$v['id']] = isset($v['statistics']['likeCount']) ? (int)$v['statistics']['likeCount'] : null;
             }
             $r = array_values(array_filter($r, fn($x) => in_array($x['id'], $bons, true)));
+            foreach ($r as &$x) $x['likes'] = $likes[$x['id']] ?? null;
+            unset($x);
         }
     }
     dades(function (&$d) use ($k, $r) {
@@ -278,7 +289,7 @@ function api(string $accio, array $p): array {
             });
 
         case 'cerca':
-            return ['r' => cerca_yt($d, (string)($p['q'] ?? ''))];
+            return ['r' => per_likes(cerca_yt($d, (string)($p['q'] ?? '')))];
 
         case 'enllac':
             if (!preg_match('~(?:youtu\.be/|[?&]v=|/shorts/|/embed/|/live/)([\w-]{11})~', (string)($p['url'] ?? ''), $m)) throw new Avis('Això no sembla un enllaç de YouTube.');
@@ -978,7 +989,7 @@ if (VISTA === 'mobil') {
       $('q').blur();
       $('resultats').replaceChildren(...r.map(v => el('li', {},
         el('img', { src:'https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg', alt:'', loading:'lazy' }),
-        el('div', { className:'txt' }, el('b', { textContent:v.titol }), el('span', { textContent:v.canal })),
+        el('div', { className:'txt' }, el('b', { textContent:v.titol }), el('span', { textContent:v.canal + (v.likes != null ? '  ·  👍\u00a0' + new Intl.NumberFormat('ca', { notation:'compact' }).format(v.likes) : '') })),
         el('button', { textContent: estat.joc ? 'Tria' : 'Canta', onclick: async ev => {
           if (estat.joc) {
             const b = ev.currentTarget, d = desti(); b.disabled = true;
