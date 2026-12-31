@@ -75,6 +75,12 @@ function minuscules(string $s): string {
     return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
 }
 
+/** Nota d'una actuació: mitjana entre el públic i la màquina, o la que hi hagi. */
+function nota_final(array $a): ?float {
+    $n = array_filter([mitjana($a['vots']), $a['maquina'] ?? null], fn($x) => $x !== null);
+    return mitjana($n);
+}
+
 /** Avatar del jugador que es diu així; els grups en tenen un de comú. */
 function avatar(array $d, string $qui): string {
     foreach ($d['jugadors'] ?? [] as $k => $n) {
@@ -83,10 +89,10 @@ function avatar(array $d, string $qui): string {
     return '👥';
 }
 
-/** Mitjana de totes les cançons votades de cada nom, inclosa la que sona ara. */
+/** Mitjana de totes les cançons puntuades de cada nom, inclosa la que s'acaba de cantar. */
 function classificacio(array $d): array {
     $fetes = $d['fetes'];
-    if (!empty($d['ara'])) $fetes[] = ['qui' => $d['ara']['qui'], 'nota' => mitjana($d['ara']['vots'])];
+    if (!empty($d['ara']['fi'])) $fetes[] = ['qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara'])];
     $per = [];
     foreach ($fetes as $x) {
         if ($x['nota'] === null) continue;
@@ -119,6 +125,8 @@ function estat(array $d, string $mobil): array {
         $ara = $item($d['ara']) + [
             'nvots' => count($d['ara']['vots']), 'mitjana' => mitjana($d['ara']['vots']),
             'meuVot' => $d['ara']['vots']['m' . $mobil] ?? 0,
+            'fi' => !empty($d['ara']['fi']), // la nota de la màquina no s'ensenya fins al final
+            'maquina' => !empty($d['ara']['fi']) ? $d['ara']['maquina'] ?? null : null, 'final' => !empty($d['ara']['fi']) ? nota_final($d['ara']) : null,
         ];
     }
     $jug = $d['jugadors'] ?? [];
@@ -267,6 +275,17 @@ function api(string $accio, array $p): array {
             });
     }
 
+    if ($accio === 'maquina') { // nota provisional que envia el mòbil de qui canta
+        return dades(function (&$d) use ($p, $mobil) {
+            $n = $p['nota'] ?? null;
+            if ($mobil !== '' && is_numeric($n) && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')
+                && $d['ara']['mobil'] === $mobil && empty($d['ara']['fi'])) {
+                $d['ara']['maquina'] = round(max(1, min(5, (float)$n)), 1);
+            }
+            return ['ok' => true];
+        });
+    }
+
     if (!$amf) throw new Avis('Això només ho pot fer l\'amfitrió.');
 
     switch ($accio) {
@@ -274,11 +293,17 @@ function api(string $accio, array $p): array {
             return dades(function (&$d) use ($p, $mobil) {
                 if (($d['ara']['qid'] ?? '') === (string)($p['de'] ?? '')) {
                     if ($d['ara']) {
-                        $d['fetes'][] = ['titol' => $d['ara']['titol'], 'qui' => $d['ara']['qui'], 'nota' => mitjana($d['ara']['vots']), 'mobil' => $d['ara']['mobil']];
+                        $d['fetes'][] = ['titol' => $d['ara']['titol'], 'qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara']), 'mobil' => $d['ara']['mobil']];
                     }
                     $s = array_shift($d['cua']);
                     $d['ara'] = $s ? $s + ['vots' => []] : null;
                 }
+                return estat($d, $mobil);
+            });
+
+        case 'fi': // el vídeo s'ha acabat: es tanca la nota de la màquina
+            return dades(function (&$d) use ($p, $mobil) {
+                if ($d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) $d['ara']['fi'] = true;
                 return estat($d, $mobil);
             });
 
@@ -377,6 +402,9 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 .ara { background:var(--pla); border-radius:16px; padding:16px; }
 .ara .gran { font-size:22px; color:var(--groc); overflow-wrap:anywhere; }
 .llista .punts { font-weight:800; color:var(--groc); flex:none; }
+#mNivell { height:14px; border-radius:7px; background:var(--fons); overflow:hidden; margin-top:12px; }
+#mNivell div { height:100%; width:100%; background:var(--groc); transform:scaleX(0); transform-origin:left; }
+#mDet li { padding:8px 0; border-color:var(--vora); justify-content:space-between; }
 #avatars { display:grid; grid-template-columns:repeat(auto-fill,minmax(50px,1fr)); gap:8px; }
 #avatars button { padding:0; height:52px; font-size:28px; background:var(--pla); border:2px solid transparent; }
 #avatars button[aria-pressed=true] { border-color:var(--groc); background:var(--vora); }
@@ -468,6 +496,11 @@ label { display:block; font-weight:600; margin-bottom:6px; }
   <div id="sDins" hidden><h2>Ja hi són</h2><p id="dins"></p></div>
 </main>
 <main class="pagina" id="pJoc" hidden>
+  <section id="sMaq" style="margin-bottom:26px" hidden><h2 id="mTit" style="margin-top:0">Et toca!</h2>
+    <div class="ara"><p id="mTxt"></p>
+      <div id="mNivell" hidden><div></div></div>
+      <ul id="mDet" class="llista" hidden></ul>
+      <button id="bMaq" style="width:100%;margin-top:12px">Puntua'm amb el mòbil</button></div></section>
   <h1>Què vols cantar?</h1>
   <p style="margin:-8px 0 16px"><span id="joAv" style="font-size:26px;vertical-align:-3px"></span> <b id="joNom"></b> <button type="button" id="bNom" style="background:none;color:var(--groc);padding:8px;min-height:44px">Canvia nom o avatar</button></p>
   <div class="camp"><label for="qui">Qui canta aquesta cançó</label><input id="qui" maxlength="30" autocomplete="off">
@@ -535,6 +568,57 @@ if ($('bNova')) $('bNova').onclick = async () => {
   try { await api('festanova'); location.reload(); } catch (e) { avis(e.message); }
 };
 
+/* ---------- Anàlisi de la veu (tot passa dins del mòbil) ---------- */
+/** To fonamental d'un tros de so: { hz, clar, rms }. hz = 0 si no n'hi ha cap de clar. */
+function to(b, freq) {
+  const n = b.length; let e = 0;
+  for (let i = 0; i < n; i++) e += b[i] * b[i];
+  const rms = Math.sqrt(e / n);
+  if (rms < 0.002) return { hz:0, clar:0, rms };
+  const min = Math.floor(freq / 900), max = Math.min(Math.ceil(freq / 75), n >> 1), c = new Float32Array(max + 2);
+  let millor = 0;
+  for (let t = min - 1; t <= max + 1; t++) {
+    let ac = 0, m = 0;
+    for (let i = 0; i < n - t; i++) { ac += b[i] * b[i + t]; m += b[i] * b[i] + b[i + t] * b[i + t]; }
+    c[t] = m ? 2 * ac / m : 0;
+  }
+  const pics = [];
+  for (let t = min; t <= max; t++) if (c[t] > 0 && c[t] >= c[t - 1] && c[t] > c[t + 1]) { pics.push(t); if (c[t] > millor) millor = c[t]; }
+  const t = pics.find(x => c[x] >= 0.9 * millor);
+  if (!t || millor < 0.8) return { hz:0, clar:millor, rms };
+  const d = c[t - 1] - 2 * c[t] + c[t + 1], fi = d ? (c[t - 1] - c[t + 1]) / (2 * d) : 0;
+  return { hz:freq / (t + fi), clar:millor, rms };
+}
+/** Nota d'1 a 5 a partir de les mostres [{ rms, cents|null }], una cada PAS segons. null si gairebé no s'ha sentit cantar. */
+const PAS = 0.05;
+function puntua(m) {
+  if (m.length < 200) return null;
+  const entre = (x, a, b) => Math.max(0, Math.min(1, (x - a) / (b - a)));
+  const quantil = (v, q) => v[Math.floor((v.length - 1) * q)];
+  // La veu, a prop del mòbil, és molt més forta que la música de fons: ens quedem només amb la part forta.
+  const r = m.map(x => x.rms).sort((a, b) => a - b), fons = Math.max(quantil(r, .15), .001), fort = quantil(r, .95);
+  if (fort < .01 || fort / fons < 2) return null;
+  const tall = Math.sqrt(fons * fort), notes = [];
+  let ara = [];
+  const tanca = () => { if (ara.length >= 4) { const o = [...ara].sort((a, b) => a - b), c = quantil(o, .5); notes.push({ c, n:ara.length, var:Math.sqrt(ara.reduce((s, x) => s + (x - c) ** 2, 0) / ara.length) }); } ara = []; };
+  for (const x of m) {
+    if (x.cents === null || x.rms < tall) { tanca(); continue; }
+    if (ara.length && Math.abs(x.cents - ara[ara.length - 1]) > 70) tanca();
+    ara.push(x.cents);
+  }
+  tanca();
+  const total = notes.reduce((s, x) => s + x.n, 0);
+  if (total * PAS < 6) return null;
+  // Afinació: les notes han de caure totes a la mateixa graella de semitons, sigui quin sigui el to del vídeo.
+  let cx = 0, sx = 0, v = 0;
+  for (const x of notes) { const a = x.c / 100 * 2 * Math.PI; cx += x.n * Math.cos(a); sx += x.n * Math.sin(a); v += x.n * Math.min(x.var, 80); }
+  const afi = entre(Math.hypot(cx, sx) / total, .05, .6), est = 1 - entre(v / total, 15, 55);
+  const con = entre(total / m.length, .05, .3);
+  const alt = notes.map(x => x.c).sort((a, b) => a - b), exp = entre(quantil(alt, .9) - quantil(alt, .1), 100, 900);
+  const t = .4 * afi + .2 * est + .25 * con + .15 * exp;
+  return { nota:Math.round((1 + 4 * Math.pow(t, .8)) * 10) / 10, det:[['Afinació', afi], ['Estabilitat', est], ['Constància', con], ['Expressió', exp]] };
+}
+
 /* ---------- Mòbil ---------- */
 if (VISTA === 'mobil') {
   let estat = null, dibuixat = '';
@@ -563,7 +647,7 @@ if (VISTA === 'mobil') {
     const jo = estat ? estat.jo : '';
     estat = e;
     if (e.jo !== jo && (!$('qui').value || $('qui').value === jo)) $('qui').value = e.jo;
-    pagina();
+    pagina(); pintaMaq();
     if (JSON.stringify(e) === dibuixat) return; // no redibuixis sota el dit
     dibuixat = JSON.stringify(e);
     $('lq').textContent = e.cerca ? 'Cançó o artista' : 'Enllaç de YouTube';
@@ -594,6 +678,66 @@ if (VISTA === 'mobil') {
       return li;
     }));
   };
+  /* Puntuació amb el micro del mòbil de qui canta */
+  let orella = null, sempre = false, resultat = null, intentat = '';
+  function calla() {
+    if (!orella) return;
+    clearInterval(orella.t1); clearInterval(orella.t2);
+    orella.flux.getTracks().forEach(t => t.stop()); orella.ctx.close().catch(() => {});
+    if (orella.llum) orella.llum.release().catch(() => {});
+    orella = null;
+  }
+  async function escolta() {
+    if (orella || !estat || !estat.ara || !estat.ara.meva || estat.ara.fi) return;
+    const q = estat.ara.qid; intentat = q; resultat = null;
+    if (!navigator.mediaDevices || !window.isSecureContext) return avis('Aquest navegador no deixa fer servir el micro. Obre l\'enllaç amb Chrome o Safari.');
+    $('bMaq').disabled = true;
+    let flux;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.resume();
+      flux = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
+      const an = ctx.createAnalyser(), buf = new Float32Array(2048), mostres = [];
+      an.fftSize = 2048; ctx.createMediaStreamSource(flux).connect(an);
+      const o = orella = { ctx, flux, qid:q, mostres }; sempre = true;
+      let abans = performance.now();
+      o.t1 = setInterval(() => {
+        an.getFloatTimeDomainData(buf);
+        const x = to(buf, ctx.sampleRate);
+        mostres.push({ rms:x.rms, cents:x.hz ? 1200 * Math.log2(x.hz / 440) : null });
+        $('mNivell').firstElementChild.style.transform = 'scaleX(' + Math.min(1, x.rms * 6) + ')';
+      }, PAS * 1000);
+      o.t2 = setInterval(() => {
+        const p = puntua(mostres); if (!p) return;
+        o.res = p; api('maquina', { qid:q, nota:p.nota }).catch(() => {});
+      }, 4000);
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { if (orella === o) o.llum = l; else l.release(); }).catch(() => {});
+    } catch (e) {
+      if (flux) flux.getTracks().forEach(t => t.stop());
+      sempre = false;
+      avis(e.name === 'NotAllowedError' ? 'El micro està bloquejat. Dona-hi permís a la configuració del navegador.' : 'No s\'ha pogut obrir el micro.');
+    } finally { $('bMaq').disabled = false; pintaMaq(); }
+  }
+  function pintaMaq() {
+    const a = estat && estat.ara, meva = !!(a && a.meva);
+    if (orella && (!meva || a.fi || a.qid !== orella.qid)) { resultat = orella.res || 'res'; calla(); }
+    if (meva && !a.fi && a.qid !== intentat) { resultat = null; if (sempre) escolta(); }
+    const canta = meva && !a.fi;
+    $('sMaq').hidden = !canta && !resultat;
+    $('bMaq').hidden = !canta || !!orella;
+    $('mNivell').hidden = !orella;
+    $('mDet').hidden = canta || !resultat || resultat === 'res';
+    if (canta) {
+      $('mTit').textContent = 'Et toca!';
+      $('mTxt').textContent = orella ? 'T\'escolto. Aguanta el mòbil a prop de la boca i no bloquegis la pantalla.' : 'Si vols que l\'app et posi nota, activa el micro i aguanta el mòbil a prop de la boca mentre cantes. No es grava res.';
+    } else if (resultat) {
+      $('mTit').textContent = 'La màquina diu';
+      $('mTxt').textContent = resultat === 'res' ? 'No t\'he sentit prou per posar-te nota. La propera vegada, acosta més el mòbil.' : nota(resultat.nota);
+      if (resultat !== 'res') $('mDet').replaceChildren(...resultat.det.map(([n, x]) => el('li', {}, el('span', { textContent:n }), el('b', { textContent:Math.round(x * 100) + '%' }))));
+    }
+  }
+  $('bMaq').onclick = escolta;
+
   const fes = async (a, d) => { try { pinta(await api(a, d)); return true; } catch (e) { avis(e.message); return false; } };
   $('bSalta').onclick = () => estat && estat.ara && fes('seguent', { de:estat.ara.qid });
 
@@ -644,10 +788,15 @@ if (VISTA === 'tv') {
   function acaba() {
     if (fase !== 'canta') return;
     fase = 'nota';
+    api('fi', { qid }).then(e => { if (fase === 'nota' && e.ara && e.ara.qid === qid) estat = e; }).catch(() => {});
     compte(16, n => { const a = estat.ara; if (!a) return;
       const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : 'Vota des del mòbil';
       if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
-      cartell(a.nvots ? a.qui + ' s\'emporta' : 'Un aplaudiment per a', a.nvots ? nota(a.mitjana) : a.qui, a.nvots ? a.nvots + (a.nvots === 1 ? ' vot' : ' vots') + '. ' + seg : seg, a.av);
+      const parts = [];
+      if (a.nvots) parts.push('Públic ' + nota(a.mitjana) + ' (' + a.nvots + (a.nvots === 1 ? ' vot)' : ' vots)'));
+      if (a.maquina !== null) parts.push('Màquina ' + nota(a.maquina));
+      if (a.final !== null) cartell(a.qui + ' s\'emporta', nota(a.final), parts.join('  ·  ') + '. ' + seg, a.av);
+      else cartell('Un aplaudiment per a', a.qui, seg, a.av);
     }, seguent);
   }
   async function seguent() {
