@@ -194,7 +194,7 @@ function estat(array $d, string $mobil): array {
             'nvots' => count($d['ara']['vots']), 'mitjana' => mitjana($d['ara']['vots']),
             'meuVot' => $d['ara']['vots']['m' . $mobil] ?? 0,
             'ini' => !empty($d['ara']['ini']), 'fi' => !empty($d['ara']['fi']), // la nota de la màquina no s'ensenya fins al final
-            'maquina' => !empty($d['ara']['fi']) && ($d['ara']['ronda'] ?? 0) !== 4 ? $d['ara']['maquina'] ?? null : null, 'final' => !empty($d['ara']['fi']) ? nota_final($d['ara']) : null,
+            'maquina' => !empty($d['ara']['fi']) && ($d['ara']['ronda'] ?? 0) !== 4 ? $d['ara']['maquina'] ?? null : null, 'det' => !empty($d['ara']['rev']) && ($d['ara']['ronda'] ?? 0) !== 4 ? $d['ara']['det'] ?? null : null, 'final' => !empty($d['ara']['fi']) ? nota_final($d['ara']) : null,
         ];
     }
     $jug = $d['jugadors'] ?? [];
@@ -336,6 +336,8 @@ function api(string $accio, array $p): array {
             if ($mobil !== '' && is_numeric($n) && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')
                 && (($d['orella'] ?? '') ?: $d['ara']['mobil']) === $mobil && empty($d['ara']['fi'])) {
                 if (is_numeric($p['afi'] ?? null)) $d['ara']['afi'] = round(max(0, min(1, (float)$p['afi'])), 3);
+                $det = is_array($p['det'] ?? null) ? array_slice(array_values($p['det']), 0, 4) : [];
+                if (count($det) === 4) $d['ara']['det'] = array_map(fn($x) => round(max(0, min(1, (float)$x)), 2), $det);
                 $d['ara']['maquina'] = round(max(1, min(10, (float)$n)), 1);
             }
             return ['ok' => true];
@@ -469,7 +471,7 @@ $js = fn($v) => json_encode($v, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX
 <title>Karaoke</title>
 <link href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
-:root { --fons:#0f2f2b; --pla:#184540; --vora:#2c655d; --crema:#fff3dc; --fluix:#a9c9bf; --groc:#ffd23f; --corall:#ff7a59; }
+:root { --fons:#1d0f40; --pla:#33206b; --vora:#6a45b8; --crema:#fff6e6; --fluix:#cbbcf0; --groc:#ffd23f; --corall:#ff5c9a; --cel:#4fd8e8; --verd:#7be495; }
 * { box-sizing:border-box; margin:0; }
 [hidden] { display:none !important; }
 body { background:var(--fons); color:var(--crema); font:16px/1.4 Figtree,system-ui,sans-serif; min-height:100vh; }
@@ -479,8 +481,8 @@ button,.boto { border:0; border-radius:12px; padding:12px 18px; min-height:46px;
 button.suau,.boto.suau { background:var(--pla); color:var(--crema); border:1px solid var(--vora); }
 button:disabled { opacity:.5; }
 button:focus-visible,input:focus-visible,a:focus-visible { outline:3px solid var(--corall); outline-offset:2px; }
-input { width:100%; padding:12px 14px; min-height:48px; border-radius:12px; border:1px solid var(--vora); background:#0a2420; color:var(--crema); }
-input::placeholder { color:#84aba0; }
+input { width:100%; padding:12px 14px; min-height:48px; border-radius:12px; border:1px solid var(--vora); background:#120828; color:var(--crema); }
+input::placeholder { color:#a593d3; }
 label { display:block; font-weight:600; margin-bottom:6px; }
 .nota { color:var(--fluix); font-size:14px; }
 .pagina { max-width:560px; margin:0 auto; padding:22px 16px 90px; }
@@ -513,22 +515,37 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 .vot button { width:52px; padding:0; font-size:24px; background:var(--fons); }
 #vNum { font-size:42px; font-variant-numeric:tabular-nums; }
 #vBarra { padding:0; border:0; background:none; accent-color:var(--groc); margin:6px 0 10px; }
-#avis { position:fixed; left:16px; right:16px; bottom:16px; max-width:528px; margin:auto; padding:14px 16px; border-radius:12px; background:var(--crema); color:#12322e; font-weight:600; z-index:9; }
+#avis { position:fixed; left:16px; right:16px; bottom:16px; max-width:528px; margin:auto; padding:14px 16px; border-radius:12px; background:var(--crema); color:#2a1658; font-weight:600; z-index:9; }
+
+/* Festa */
+body { background-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%2246%22 viewBox=%220 0 200 46%22%3E%3Cpath d=%22M0 4Q100 42 200 4%22 fill=%22none%22 stroke=%22%236a45b8%22 stroke-width=%222%22/%3E%3Cg fill=%22%23ffd23f%22%3E%3Ccircle cx=%2225%22 cy=%2222%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M22 13h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%2225%22 cy=%2223%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%23ff5c9a%22%3E%3Ccircle cx=%2275%22 cy=%2231%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M72 22h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%2275%22 cy=%2232%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%234fd8e8%22%3E%3Ccircle cx=%22125%22 cy=%2231%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M122 22h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%22125%22 cy=%2232%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%237be495%22%3E%3Ccircle cx=%22175%22 cy=%2222%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M172 13h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%22175%22 cy=%2223%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3C/svg%3E"),radial-gradient(90% 60% at 100% 0,#4a1f7a 0,transparent 70%),radial-gradient(90% 60% at 0 100%,#3a1268 0,transparent 70%); background-repeat:repeat-x,no-repeat,no-repeat; background-attachment:scroll,fixed,fixed; }
+.pagina { padding-top:58px; }
+.pagina h1 { color:var(--groc); }
+.ara { border:1px solid var(--vora); }
+#compte { display:block; margin-top:.4vw; color:var(--groc); font-variant-numeric:tabular-nums; }
+.foc { position:absolute; width:22vw; z-index:0; opacity:0; animation:foc 4.5s ease-out infinite; }
+@keyframes foc { 0% { transform:scale(.05); opacity:0; } 12% { opacity:.75; } 55% { transform:scale(1); opacity:.35; } 80%,100% { transform:scale(1.08) translateY(1vw); opacity:0; } }
+.detall { display:grid; grid-template-columns:1fr 1fr; gap:.9vw 2.4vw; }
+.detall div { display:grid; grid-template-columns:1fr auto; font-size:1.7vw; font-weight:600; row-gap:.3vw; text-align:left; }
+.detall b { color:var(--groc); }
+.detall u { grid-column:span 2; height:1vw; border-radius:.5vw; background:var(--pla); overflow:hidden; }
+.detall i { display:block; height:100%; border-radius:.5vw; background:var(--corall); }
+.detall div:nth-child(2) i { background:var(--cel); } .detall div:nth-child(3) i { background:var(--verd); } .detall div:nth-child(4) i { background:var(--groc); }
 
 /* Tele */
 .tv { height:100vh; display:grid; grid-template-columns:1fr 23vw; overflow:hidden; }
 #escena { position:relative; background:#000; min-width:0; display:flex; flex-direction:column; }
 #video { position:relative; flex:1; min-height:0; }
-#banda { flex:none; background:var(--groc); color:#2a2100; padding:1.4vw 2vw; text-align:center; font-size:3.3vw; line-height:1.15; font-weight:800; }
+#banda { flex:none; background:linear-gradient(90deg,var(--groc),#ff9ec4,var(--groc)); color:#2a2100; padding:1.4vw 2vw; text-align:center; font-size:3.3vw; line-height:1.15; font-weight:800; }
 #banda.nou { animation:nou .5s 6 alternate; }
 @keyframes nou { to { background:var(--corall); } }
 #video iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
-#cartell { position:absolute; inset:0; z-index:2; background:var(--fons); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:4vw; gap:1.6vw; }
+#cartell { position:absolute; inset:0; z-index:2; overflow:hidden; background:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%2246%22 viewBox=%220 0 200 46%22%3E%3Cpath d=%22M0 4Q100 42 200 4%22 fill=%22none%22 stroke=%22%236a45b8%22 stroke-width=%222%22/%3E%3Cg fill=%22%23ffd23f%22%3E%3Ccircle cx=%2225%22 cy=%2222%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M22 13h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%2225%22 cy=%2223%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%23ff5c9a%22%3E%3Ccircle cx=%2275%22 cy=%2231%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M72 22h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%2275%22 cy=%2232%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%234fd8e8%22%3E%3Ccircle cx=%22125%22 cy=%2231%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M122 22h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%22125%22 cy=%2232%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3Cg fill=%22%237be495%22%3E%3Ccircle cx=%22175%22 cy=%2222%22 r=%2211%22 opacity=%22.22%22/%3E%3Cpath d=%22M172 13h6v4h-6z%22 fill=%22%23cbbcf0%22/%3E%3Cellipse cx=%22175%22 cy=%2223%22 rx=%225%22 ry=%227%22/%3E%3C/g%3E%3C/svg%3E") top/16vw auto repeat-x,radial-gradient(70% 70% at 50% 45%,#4b2391 0,var(--fons) 100%); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:4vw; gap:1.6vw; }
 #cartell .sobre { font-size:2vw; font-weight:600; color:var(--fluix); }
 #cartell .gran { font-size:6vw; color:var(--groc); overflow-wrap:anywhere; max-width:100%; }
 #cartell .sota { font-size:2.1vw; max-width:60vw; }
 #cartell button { font-size:1.8vw; padding:1.2vw 2.6vw; }
-#lateral { padding:1.4vw; display:flex; flex-direction:column; gap:1.1vw; min-height:0; }
+#lateral { background:linear-gradient(200deg,#4a1f7a,var(--fons) 45%); padding:1.4vw; display:flex; flex-direction:column; gap:1.1vw; min-height:0; }
 #entrada { display:flex; align-items:center; gap:1vw; flex:none; }
 #qr { background:#fff; border-radius:.7vw; padding:.4vw; width:10vw; flex:none; }
 #qr svg { display:block; width:100%; height:auto; }
@@ -543,7 +560,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #cExtra { width:62vw; max-width:100%; font-size:2vw; }
 #cExtra .opc { display:flex; justify-content:space-between; gap:2vw; background:var(--pla); border-radius:1vw; padding:1.3vw 1.8vw; margin-bottom:1vw; font-size:2.5vw; font-weight:800; text-align:left; }
 #cExtra .opc b { color:var(--groc); }
-#cExtra .repte { background:var(--groc); color:#2a2100; border-radius:1.4vw; padding:2.4vw; font-size:4.4vw; line-height:1.15; font-weight:800; }
+#cExtra .repte { background:linear-gradient(100deg,var(--groc),#ff9ec4); color:#2a2100; border-radius:1.4vw; padding:2.4vw; font-size:4.4vw; line-height:1.15; font-weight:800; }
 #cExtra .gent { display:grid; grid-template-columns:1fr 1fr; gap:.8vw 2vw; text-align:left; }
 #cExtra .gent div { display:flex; gap:1vw; align-items:center; background:var(--pla); border-radius:.8vw; padding:.7vw 1.1vw; font-weight:600; }
 #cExtra .gent span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -562,7 +579,9 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #ronda b { color:var(--groc); float:right; font-variant-numeric:tabular-nums; }
 .paper { position:absolute; top:-4vw; width:1vw; height:1.8vw; animation:cau 5s linear infinite; }
 @keyframes cau { to { transform:translateY(110vh) rotate(900deg); } }
-@media (prefers-reduced-motion:reduce) { .paper { display:none; } #banda.nou { animation:none; } }
+#cartell > :not(.foc) { position:relative; z-index:1; }
+#cartell > button { align-self:center; }
+@media (prefers-reduced-motion:reduce) { .paper { display:none; } .foc { animation:none; opacity:.35; } #banda.nou { animation:none; } }
 #cClas { list-style:none; padding:0; width:52vw; }
 #cClas li { display:flex; gap:1.4vw; align-items:baseline; font-size:2.3vw; padding:.7vw 0; border-bottom:1px solid var(--vora); text-align:left; }
 #cClas b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -672,7 +691,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
     <div id="cartell"><div class="sobre" id="cSobre"></div><div id="cAv"></div><div class="gran" id="cGran">Karaoke</div><ol id="cClas" hidden></ol><div id="cExtra" hidden></div><div class="sota" id="cSota">Prem per activar el so i la reproducció automàtica</div><button id="bComenca">Comença</button></div>
   </div>
   <aside id="lateral">
-    <div id="entrada"><div id="qr"></div><div class="crida">Escaneja i demana cançó</div></div>
+    <div id="entrada"><div id="qr"></div><div class="crida">Escaneja i demana cançó<span id="compte" hidden></span></div></div>
     <div id="ronda" hidden></div>
     <ol id="jugadors"></ol>
     <ol id="cuaTv"></ol>
@@ -924,7 +943,7 @@ if (VISTA === 'mobil') {
       }, PAS * 1000);
       mic.t2 = setInterval(() => {
         const o = sessio, p = o && puntua(o.mostres); if (!p) return;
-        o.res = p; api('maquina', { qid:o.qid, nota:p.nota, afi:p.det[0][1] }).catch(() => {});
+        o.res = p; api('maquina', { qid:o.qid, nota:p.nota, afi:p.det[0][1], det:p.det.map(x => x[1]) }).catch(() => {});
       }, 4000);
       encen();
       return true;
@@ -1014,6 +1033,22 @@ if (VISTA === 'tv') {
   try { const q = qrcode(0, 'M'); q.addData(url); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize:4, margin:2, scalable:true }); }
   catch (e) { $('qr').textContent = url; $('qr').style.cssText = 'color:#000;overflow-wrap:anywhere'; } };
 
+  /* Focs artificials darrere dels cartells */
+  [['6%', '10%', '#ffd23f', 0], ['68%', '6%', '#ff5c9a', 1.4], ['2%', '58%', '#4fd8e8', 2.6], ['72%', '56%', '#7be495', 3.5]].forEach(([x, y, c, t]) => {
+    let raigs = '';
+    for (let i = 0; i < 16; i++) { const a = i * Math.PI / 8, l = i % 2 ? 78 : 94; raigs += '<path d="M' + [30, l].map(k => (100 + k * Math.cos(a)).toFixed(1) + ' ' + (100 + k * Math.sin(a)).toFixed(1)).join('L') + '"/><circle cx="' + (100 + l * Math.cos(a)).toFixed(1) + '" cy="' + (100 + l * Math.sin(a)).toFixed(1) + '" r="3.5"/>'; }
+    $('cartell').insertAdjacentHTML('afterbegin', '<svg class="foc" aria-hidden="true" viewBox="0 0 200 200" style="left:' + x + ';top:' + y + ';animation-delay:' + t + 's" stroke="' + c + '" fill="' + c + '" stroke-width="3" stroke-linecap="round">' + raigs + '</svg>');
+  });
+  /* El 31 de desembre, compte enrere; fins a Reis, felicitació */
+  const capDAny = () => {
+    const ara = new Date(), m = ara.getMonth(), dia = ara.getDate(), seg = Math.ceil((new Date(ara.getFullYear() + 1, 0, 1) - ara) / 1000);
+    const vigilia = m === 11 && dia === 31, festa = m === 0 && dia <= 6;
+    $('compte').hidden = !vigilia && !festa;
+    if (vigilia) $('compte').textContent = [seg / 3600, seg / 60 % 60, seg % 60].map((x, i) => String(Math.floor(x)).padStart(i ? 2 : 1, '0')).join(':') + ' per al ' + (ara.getFullYear() + 1);
+    if (festa) $('compte').textContent = 'Bon any ' + ara.getFullYear() + '! 🎉';
+  };
+  capDAny(); setInterval(capDAny, 1000);
+
   let yt = null, estat = null, fase = 'parat', qid = '', rellotge, ocupat = false, torn = 0;
   // fases: parat (abans de començar) · espera · intro · canta · nota
   const cartell = (sobre, gran, sota, av = '') => { $('cAv').textContent = av; $('cAv').hidden = !av; $('cSobre').textContent = sobre; $('cGran').textContent = gran; $('cSota').textContent = sota; $('cClas').hidden = true; $('cExtra').hidden = true; $('cartell').className = ''; $('cartell').hidden = false; };
@@ -1090,7 +1125,7 @@ if (VISTA === 'tv') {
   function revela() {
     const q = qid;
     api('revela', { qid:q }).then(e => { if (fase === 'nota' && qid === q) rep(e); }).catch(() => {});
-    compte(16, n => { const a = estat.ara; if (!a) return;
+    compte(20, n => { const a = estat.ara; if (!a) return;
       const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : estat.joc ? 'Fi de la ronda' : 'Vota des del mòbil';
       if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
       const parts = [];
@@ -1098,7 +1133,13 @@ if (VISTA === 'tv') {
       if (a.maquina !== null) parts.push('Màquina ' + nota(a.maquina));
       if (a.ronda === 5) parts.push('Val doble: ' + nota(a.final * 2) + ' punts');
       if (a.comodi) parts.push('🃏 Doble per a ' + a.comodi);
-      if (a.final !== null) cartell(a.qui + ' s\'emporta', nota(a.final), parts.join('  ·  ') + '. ' + seg, a.av);
+      if (a.final !== null) {
+        cartell(a.qui + ' s\'emporta', nota(a.final), parts.join('  ·  ') + '. ' + seg, a.av);
+        if (a.det) extra(el('div', { className:'detall' }, ...['Afinació', 'Estabilitat', 'Constància', 'Expressió'].map((t, i) => {
+          const b = el('i'); b.style.width = Math.max(2, a.det[i] * 100) + '%';
+          return el('div', {}, el('span', { textContent:t }), el('b', { textContent:Math.round(a.det[i] * 100) + '%' }), el('u', {}, b));
+        })));
+      }
       else cartell('Un aplaudiment per a', a.qui, seg, a.av);
     }, seguent);
   }
@@ -1182,7 +1223,7 @@ if (VISTA === 'tv') {
     seg();
   }
   function confeti() {
-    for (let i = 0; i < 70; i++) { const p = el('i', { className:'paper' }); p.style.cssText = 'left:' + Math.random() * 100 + '%;background:' + ['#ffd23f', '#ff7a59', '#fff3dc', '#5fc9b5'][i % 4] + ';animation-delay:' + -Math.random() * 5 + 's'; $('escena').append(p); p.style.zIndex = 3; }
+    for (let i = 0; i < 70; i++) { const p = el('i', { className:'paper' }); p.style.cssText = 'left:' + Math.random() * 100 + '%;background:' + ['#ffd23f', '#ff5c9a', '#4fd8e8', '#7be495'][i % 4] + ';animation-delay:' + -Math.random() * 5 + 's'; $('escena').append(p); p.style.zIndex = 3; }
     setTimeout(() => document.querySelectorAll('.paper').forEach(p => p.remove()), 25000);
   }
   function resumFinal() {
