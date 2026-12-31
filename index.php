@@ -48,6 +48,7 @@ function festa_nova(array &$d): void {
     $d['fetes'] = [];
     $d['jugadors'] = [];
     $d['avatars'] = [];
+    $d['orella'] = ''; // mòbil fix que puntua totes les cançons
 }
 
 function es_amfitrio(array $d): bool {
@@ -125,13 +126,17 @@ function estat(array $d, string $mobil): array {
         $ara = $item($d['ara']) + [
             'nvots' => count($d['ara']['vots']), 'mitjana' => mitjana($d['ara']['vots']),
             'meuVot' => $d['ara']['vots']['m' . $mobil] ?? 0,
-            'fi' => !empty($d['ara']['fi']), // la nota de la màquina no s'ensenya fins al final
+            'ini' => !empty($d['ara']['ini']), 'fi' => !empty($d['ara']['fi']), // la nota de la màquina no s'ensenya fins al final
             'maquina' => !empty($d['ara']['fi']) ? $d['ara']['maquina'] ?? null : null, 'final' => !empty($d['ara']['fi']) ? nota_final($d['ara']) : null,
         ];
     }
     $jug = $d['jugadors'] ?? [];
+    $or = $d['orella'] ?? '';
+    // Qui té el mòbil fent d'orella no pot votar mentre es canta: la tele l'espera al final.
+    $falta = $or !== '' && !empty($d['ara']['fi']) && $d['ara']['mobil'] !== $or && !isset($d['ara']['vots']['m' . $or]) ? $jug['m' . $or] ?? '' : '';
     return ['ara' => $ara, 'cua' => array_map($item, $d['cua']), 'classificacio' => classificacio($d),
-            'jugadors' => array_values($jug), 'jo' => $jug['m' . $mobil] ?? '',
+            'jugadors' => array_values($jug), 'orella' => $or !== '', 'soc' => $or !== '' && $or === $mobil, 'falta' => $falta,
+            'jo' => $jug['m' . $mobil] ?? '',
             'avatars' => array_map(fn($n) => avatar($d, $n), array_values($jug)), 'joAv' => $d['avatars']['m' . $mobil] ?? '',
             'cerca' => $d['clau'] !== '', 'amfitrio' => es_amfitrio($d), 'codi' => es_amfitrio($d) ? $d['codi'] : ''];
 }
@@ -279,7 +284,7 @@ function api(string $accio, array $p): array {
         return dades(function (&$d) use ($p, $mobil) {
             $n = $p['nota'] ?? null;
             if ($mobil !== '' && is_numeric($n) && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')
-                && $d['ara']['mobil'] === $mobil && empty($d['ara']['fi'])) {
+                && (($d['orella'] ?? '') ?: $d['ara']['mobil']) === $mobil && empty($d['ara']['fi'])) {
                 $d['ara']['maquina'] = round(max(1, min(10, (float)$n)), 1);
             }
             return ['ok' => true];
@@ -304,6 +309,19 @@ function api(string $accio, array $p): array {
         case 'fi': // el vídeo s'ha acabat: es tanca la nota de la màquina
             return dades(function (&$d) use ($p, $mobil) {
                 if ($d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) $d['ara']['fi'] = true;
+                return estat($d, $mobil);
+            });
+
+        case 'ini': // ara comença el vídeo: abans no cal escoltar
+            return dades(function (&$d) use ($p, $mobil) {
+                if ($d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) $d['ara']['ini'] = true;
+                return estat($d, $mobil);
+            });
+
+        case 'orella':
+            return dades(function (&$d) use ($p, $mobil) {
+                if (!empty($p['on'])) $d['orella'] = $mobil;
+                else $d['orella'] = '';
                 return estat($d, $mobil);
             });
 
@@ -523,6 +541,8 @@ label { display:block; font-weight:600; margin-bottom:6px; }
   <h2>Cua</h2>
   <ul class="llista" id="cua"></ul>
   <p class="nota" id="cuaBuida">Encara no hi ha ningú. Comences tu?</p>
+  <section id="sOrella" hidden><h2>Mòbil fix davant l'altaveu</h2>
+    <p class="nota" id="oTxt" style="margin-bottom:10px"></p><button type="button" class="suau" id="bOrella"></button></section>
   <section id="sClas" hidden><h2>Classificació</h2><ol class="llista" id="clas"></ol></section>
 </main>
 
@@ -698,65 +718,92 @@ if (VISTA === 'mobil') {
   $('vMes').onclick = () => mouVot(.1);
   $('bVota').onclick = () => estat && estat.ara && fes('vota', { qid:estat.ara.qid, vot:Number($('vBarra').value) });
 
-  /* Puntuació amb el micro del mòbil de qui canta */
-  let orella = null, sempre = false, resultat = null, intentat = '';
-  function calla() {
-    if (!orella) return;
-    clearInterval(orella.t1); clearInterval(orella.t2);
-    orella.flux.getTracks().forEach(t => t.stop()); orella.ctx.close().catch(() => {});
-    if (orella.llum) orella.llum.release().catch(() => {});
-    orella = null;
+  /* Puntuació amb un mòbil: el de qui canta o, si n'hi ha, el fix davant l'altaveu */
+  let mic = null, obrint = false, sempre = false, sessio = null, resultat = null, votVist = '';
+  const enSocJo = () => !!estat && (estat.orella ? estat.soc : !!(estat.ara && estat.ara.meva));
+  function tancaMic() {
+    if (!mic) return;
+    clearInterval(mic.t1); clearInterval(mic.t2);
+    mic.flux.getTracks().forEach(t => { t.onended = null; t.stop(); }); mic.ctx.close().catch(() => {});
+    if (mic.llum) mic.llum.release().catch(() => {});
+    mic = null;
   }
-  async function escolta() {
-    if (orella || !estat || !estat.ara || !estat.ara.meva || estat.ara.fi) return;
-    const q = estat.ara.qid; intentat = q; resultat = null;
-    if (!navigator.mediaDevices || !window.isSecureContext) return avis('Aquest navegador no deixa fer servir el micro. Obre l\'enllaç amb Chrome o Safari.');
-    $('bMaq').disabled = true;
+  const encen = async () => { // manté la pantalla encesa
+    try { const l = await navigator.wakeLock.request('screen'); if (mic) mic.llum = l; else l.release(); } catch (e) {}
+  };
+  async function obreMic() {
+    if (mic) return true;
+    if (obrint) return false;
+    if (!navigator.mediaDevices || !window.isSecureContext) { avis('Aquest navegador no deixa fer servir el micro. Obre l\'enllaç amb Chrome o Safari.'); return false; }
+    obrint = true; $('bMaq').disabled = true;
     let flux;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       ctx.resume();
       flux = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
-      const an = ctx.createAnalyser(), buf = new Float32Array(2048), mostres = [];
+      ctx.resume();
+      const an = ctx.createAnalyser(), buf = new Float32Array(2048);
       an.fftSize = 2048; ctx.createMediaStreamSource(flux).connect(an);
-      const o = orella = { ctx, flux, qid:q, mostres }; sempre = true;
-      let abans = performance.now();
-      o.t1 = setInterval(() => {
+      mic = { ctx, flux }; sempre = true;
+      flux.getTracks()[0].onended = () => { tancaMic(); pintaMaq(); };
+      mic.t1 = setInterval(() => {
         an.getFloatTimeDomainData(buf);
         const x = to(buf, ctx.sampleRate);
-        mostres.push({ rms:x.rms, cents:x.hz ? 1200 * Math.log2(x.hz / 440) : null });
         $('mNivell').firstElementChild.style.transform = 'scaleX(' + Math.min(1, x.rms * 6) + ')';
+        if (sessio) sessio.mostres.push({ rms:x.rms, cents:x.hz ? 1200 * Math.log2(x.hz / 440) : null });
       }, PAS * 1000);
-      o.t2 = setInterval(() => {
-        const p = puntua(mostres); if (!p) return;
-        o.res = p; api('maquina', { qid:q, nota:p.nota }).catch(() => {});
+      mic.t2 = setInterval(() => {
+        const o = sessio, p = o && puntua(o.mostres); if (!p) return;
+        o.res = p; api('maquina', { qid:o.qid, nota:p.nota }).catch(() => {});
       }, 4000);
-      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { if (orella === o) o.llum = l; else l.release(); }).catch(() => {});
+      encen();
+      return true;
     } catch (e) {
       if (flux) flux.getTracks().forEach(t => t.stop());
       sempre = false;
       avis(e.name === 'NotAllowedError' ? 'El micro està bloquejat. Dona-hi permís a la configuració del navegador.' : 'No s\'ha pogut obrir el micro.');
-    } finally { $('bMaq').disabled = false; pintaMaq(); }
+      return false;
+    } finally { obrint = false; $('bMaq').disabled = false; }
   }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && mic) { mic.ctx.resume(); encen(); } });
+
   function pintaMaq() {
-    const a = estat && estat.ara, meva = !!(a && a.meva);
-    if (orella && (!meva || a.fi || a.qid !== orella.qid)) { resultat = orella.res || 'res'; calla(); }
-    if (meva && !a.fi && a.qid !== intentat) { resultat = null; if (sempre) escolta(); }
-    const canta = meva && !a.fi;
-    $('sMaq').hidden = !canta && !resultat;
-    $('bMaq').hidden = !canta || !!orella;
-    $('mNivell').hidden = !orella;
-    $('mDet').hidden = canta || !resultat || resultat === 'res';
-    if (canta) {
-      $('mTit').textContent = 'Et toca!';
-      $('mTxt').textContent = orella ? 'T\'escolto. Aguanta el mòbil a prop de la boca i no bloquegis la pantalla.' : 'Si vols que l\'app et posi nota, activa el micro i aguanta el mòbil a prop de la boca mentre cantes. No es grava res.';
+    if (!estat) return;
+    const a = estat.ara, jo = enSocJo(), canta = jo && !!a && !a.fi;
+    if (sessio && (!canta || a.qid !== sessio.qid)) { resultat = { ...(sessio.res || {}), qui:sessio.qui }; sessio = null; }
+    if (canta && !sessio) {
+      resultat = null;
+      if (mic) sessio = { qid:a.qid, qui:a.qui, ini:a.ini, mostres:[] };
+      else if (sempre) obreMic().then(ok => { if (ok) pintaMaq(); });
+    }
+    if (sessio && a.ini && !sessio.ini) { sessio.ini = true; sessio.mostres = []; } // fora el que s'ha sentit abans de la cançó
+    if (mic && !estat.soc && !canta) tancaMic();
+
+    $('sMaq').hidden = !(canta || estat.soc || resultat);
+    $('bMaq').hidden = !!mic || !(canta || estat.soc);
+    $('bMaq').textContent = estat.soc ? 'Activa el micro' : 'Puntua\'m amb el mòbil';
+    $('mNivell').hidden = !mic;
+    $('mDet').hidden = !(resultat && resultat.nota);
+    if (canta || (estat.soc && !resultat)) {
+      $('mTit').textContent = estat.soc ? (canta && mic ? 'Escoltant ' + a.qui : 'Mòbil fix') : 'Et toca!';
+      $('mTxt').textContent = !mic ? (estat.soc ? 'El micro està apagat. Activa\'l per puntuar les cançons.' : 'Si vols que l\'app et posi nota, activa el micro i aguanta el mòbil a prop de la boca mentre cantes. No es grava res.')
+        : estat.soc ? (canta ? 'Deixa\'m davant l\'altaveu de la veu fins que acabi la cançó.' : 'A punt. Deixa\'m davant l\'altaveu de la veu, endollat i amb la pantalla encesa.')
+        : 'T\'escolto. Aguanta el mòbil a prop de la boca i no bloquegis la pantalla.';
     } else if (resultat) {
       $('mTit').textContent = 'La màquina diu';
-      $('mTxt').textContent = resultat === 'res' ? 'No t\'he sentit prou per posar-te nota. La propera vegada, acosta més el mòbil.' : nota(resultat.nota);
-      if (resultat !== 'res') $('mDet').replaceChildren(...resultat.det.map(([n, x]) => el('li', {}, el('span', { textContent:n }), el('b', { textContent:Math.round(x * 100) + '%' }))));
+      $('mTxt').textContent = resultat.nota ? resultat.qui + ': ' + nota(resultat.nota) : 'No he sentit prou ' + resultat.qui + ' per posar-hi nota. Acosta més el mòbil la propera vegada.';
+      if (resultat.nota) $('mDet').replaceChildren(...resultat.det.map(([n, x]) => el('li', {}, el('span', { textContent:n }), el('b', { textContent:Math.round(x * 100) + '%' }))));
     }
+    $('sOrella').hidden = !estat.amfitrio && !estat.soc;
+    $('bOrella').textContent = estat.soc ? 'Deixa de fer servir aquest mòbil' : 'Fes servir aquest mòbil';
+    $('oTxt').textContent = estat.soc ? 'Aquest mòbil puntua totes les cançons.' : estat.orella ? 'Ara ho fa un altre mòbil. Si actives aquest, el substituirà.' : 'Es queda davant l\'altaveu dels micros i puntua tothom, cançó rere cançó.';
+    if (estat.soc && estat.falta && a.qid !== votVist) { votVist = a.qid; setTimeout(() => $('sAra').scrollIntoView({ block:'center' }), 50); }
   }
-  $('bMaq').onclick = escolta;
+  $('bMaq').onclick = async () => { if (await obreMic()) pintaMaq(); };
+  $('bOrella').onclick = async () => {
+    if (estat.soc) { sempre = false; return fes('orella', { on:false }); }
+    if (await obreMic() && await fes('orella', { on:true })) scrollTo(0, 0);
+  };
 
   const fes = async (a, d) => { try { pinta(await api(a, d)); return true; } catch (e) { avis(e.message); return false; } };
   $('bSalta').onclick = () => estat && estat.ara && fes('seguent', { de:estat.ara.qid });
@@ -780,7 +827,7 @@ if (VISTA === 'mobil') {
         } }))));
     } finally { $('bCerca').disabled = false; }
   });
-  const volta = async () => { if (!document.hidden) { try { pinta(await api('estat')); } catch (e) { avis(e.message); } } setTimeout(volta, 3000); };
+  const volta = async () => { if (!document.hidden) { try { pinta(await api('estat')); } catch (e) { avis(e.message); } } setTimeout(volta, estat && estat.soc ? 1500 : 3000); };
   volta();
 }
 
@@ -803,12 +850,22 @@ if (VISTA === 'tv') {
 
   function intro(a) {
     fase = 'intro'; qid = a.qid; yt.stopVideo(); $('bPausa').textContent = 'Pausa';
-    compte(8, n => cartell('Al micro! Comença en ' + n, a.qui, a.titol, a.av), () => { fase = 'canta'; $('cartell').hidden = true; yt.loadVideoById(a.id); });
+    compte(8, n => cartell('Al micro! Comença en ' + n, a.qui, a.titol, a.av), () => { fase = 'canta'; $('cartell').hidden = true; yt.loadVideoById(a.id); api('ini', { qid:a.qid }).catch(() => {}); });
   }
-  function acaba() {
+  async function acaba() {
     if (fase !== 'canta') return;
     fase = 'nota';
-    api('fi', { qid }).then(e => { if (fase === 'nota' && e.ara && e.ara.qid === qid) estat = e; }).catch(() => {});
+    const q = qid;
+    try { const e = await api('fi', { qid:q }); if (qid === q && e.ara && e.ara.qid === q) estat = e; } catch (e) {}
+    if (fase !== 'nota' || qid !== q) return;
+    if (!estat.falta) return revela();
+    const espera = 40;
+    compte(espera, n => {
+      if (n < espera && !estat.falta) return revela();
+      cartell('Últims vots: ' + n, 'Falta ' + estat.falta, 'Agafa el mòbil de davant l\'altaveu, vota i torna\'l a deixar al seu lloc', estat.avatars[estat.jugadors.indexOf(estat.falta)]);
+    }, revela);
+  }
+  function revela() {
     compte(16, n => { const a = estat.ara; if (!a) return;
       const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : 'Vota des del mòbil';
       if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
