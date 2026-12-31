@@ -1,0 +1,665 @@
+<?php
+/* Karaoke de casa — un sol fitxer. Puja'l a una carpeta del servidor i obre-la al navegador.
+   Les dades es guarden al costat, a karaoke-dades.php (no es pot llegir des de fora). */
+declare(strict_types=1);
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
+
+const FITXER = __DIR__ . '/karaoke-dades.php';
+const CAP = "<?php http_response_code(404); exit; ?>\n";
+const MAX_PER_MOBIL = 5;
+const MAX_CUA = 100;
+const MAX_JUGADORS = 80;
+
+/* ---------- Dades ---------- */
+
+/** Obre les dades amb bloqueig, executa $f(&$d) i desa si han canviat. */
+function dades(callable $f) {
+    $h = @fopen(FITXER, 'c+');
+    if (!$h) throw new RuntimeException('El servidor no pot escriure en aquesta carpeta. Dona-li permisos d\'escriptura.');
+    flock($h, LOCK_EX);
+    try {
+        $txt = (string)stream_get_contents($h);
+        $d = json_decode(substr($txt, strlen(CAP)), true) ?: [];
+        $abans = $d;
+        $r = $f($d);
+        if ($d !== $abans) {
+            $nou = CAP . json_encode($d, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            rewind($h);
+            ftruncate($h, 0);
+            fwrite($h, $nou);
+            fflush($h);
+        }
+        return $r;
+    } finally {
+        flock($h, LOCK_UN);
+        fclose($h);
+    }
+}
+
+class Avis extends Exception {}
+
+function festa_nova(array &$d): void {
+    $d['codi'] = bin2hex(random_bytes(4));
+    $d['ara'] = null;
+    $d['cua'] = [];
+    $d['fetes'] = [];
+    $d['jugadors'] = [];
+}
+
+function es_amfitrio(array $d): bool {
+    return isset($d['secret'], $_COOKIE['karaoke'])
+        && hash_equals(hash_hmac('sha256', 'amfitrio', $d['secret']), (string)$_COOKIE['karaoke']);
+}
+
+function posa_cookie(string $secret): void {
+    setcookie('karaoke', hash_hmac('sha256', 'amfitrio', $secret), [
+        'expires' => time() + 30 * 86400, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax',
+        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+    ]);
+}
+
+function retalla(string $s, int $n): string {
+    $s = trim((string)preg_replace('/\s+/u', ' ', $s));
+    return preg_match('/^.{0,' . $n . '}/us', $s, $m) ? $m[0] : '';
+}
+
+function mitjana(array $vots): ?float {
+    return $vots ? round(array_sum($vots) / count($vots), 1) : null;
+}
+
+function minuscules(string $s): string {
+    return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+}
+
+/** Mitjana de totes les cançons votades de cada nom, inclosa la que sona ara. */
+function classificacio(array $d): array {
+    $fetes = $d['fetes'];
+    if (!empty($d['ara'])) $fetes[] = ['qui' => $d['ara']['qui'], 'nota' => mitjana($d['ara']['vots'])];
+    $per = [];
+    foreach ($fetes as $x) {
+        if ($x['nota'] === null) continue;
+        $k = 'n' . minuscules($x['qui']);
+        $per[$k]['qui'] ??= $x['qui'];
+        $per[$k]['notes'][] = $x['nota'];
+    }
+    $r = array_map(fn($x) => ['qui' => $x['qui'], 'nota' => mitjana($x['notes']), 'n' => count($x['notes'])], array_values($per));
+    usort($r, fn($a, $b) => [$b['nota'], $b['n']] <=> [$a['nota'], $a['n']]);
+    return $r;
+}
+
+function baixa(string $url): array {
+    if (function_exists('curl_init')) {
+        $c = curl_init($url);
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
+        $cos = curl_exec($c);
+        $codi = (int)curl_getinfo($c, CURLINFO_RESPONSE_CODE);
+    } else {
+        $cos = @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true]]));
+        $codi = isset($http_response_header[0]) && preg_match('/ (\d{3})/', $http_response_header[0], $m) ? (int)$m[1] : 0;
+    }
+    return [$codi, json_decode((string)$cos, true)];
+}
+
+function estat(array $d, string $mobil): array {
+    $item = fn($x) => ['qid' => $x['qid'], 'id' => $x['id'], 'titol' => $x['titol'], 'qui' => $x['qui'], 'meva' => $mobil !== '' && $x['mobil'] === $mobil];
+    $ara = null;
+    if (!empty($d['ara'])) {
+        $ara = $item($d['ara']) + [
+            'nvots' => count($d['ara']['vots']), 'mitjana' => mitjana($d['ara']['vots']),
+            'meuVot' => $d['ara']['vots']['m' . $mobil] ?? 0,
+        ];
+    }
+    $jug = $d['jugadors'] ?? [];
+    return ['ara' => $ara, 'cua' => array_map($item, $d['cua']), 'classificacio' => classificacio($d),
+            'jugadors' => array_values($jug), 'jo' => $jug['m' . $mobil] ?? '',
+            'cerca' => $d['clau'] !== '', 'amfitrio' => es_amfitrio($d), 'codi' => es_amfitrio($d) ? $d['codi'] : ''];
+}
+
+/* ---------- API ---------- */
+
+function api(string $accio, array $p): array {
+    $mobil = preg_match('/^[a-z0-9]{6,40}$/', (string)($p['mobil'] ?? '')) ? (string)$p['mobil'] : '';
+
+    if ($accio === 'instala') {
+        $pas = (string)($p['pas'] ?? '');
+        if (strlen($pas) < 4) throw new Avis('La contrasenya ha de tenir almenys 4 caràcters.');
+        return dades(function (&$d) use ($pas, $p) {
+            if (isset($d['pas'])) throw new Avis('Ja està configurat.');
+            $d = ['pas' => password_hash($pas, PASSWORD_DEFAULT), 'secret' => bin2hex(random_bytes(24)),
+                  'clau' => trim((string)($p['clau'] ?? '')), 'cerques' => []];
+            festa_nova($d);
+            posa_cookie($d['secret']);
+            return ['ok' => true];
+        });
+    }
+
+    $d = dades(fn(&$d) => $d);
+    if (!isset($d['pas'])) throw new Avis('Encara no està configurat.');
+
+    if ($accio === 'entra') {
+        if (!password_verify((string)($p['pas'] ?? ''), $d['pas'])) {
+            sleep(1);
+            throw new Avis('Contrasenya incorrecta.');
+        }
+        posa_cookie($d['secret']);
+        return ['ok' => true];
+    }
+
+    $amf = es_amfitrio($d);
+    if (!$amf && !hash_equals($d['codi'], (string)($p['s'] ?? ''))) {
+        throw new Avis('Aquesta festa ja s\'ha acabat. Torna a escanejar el QR de la tele.');
+    }
+
+    switch ($accio) {
+        case 'estat':
+            return estat($d, $mobil);
+
+        case 'juga':
+            $nom = retalla((string)($p['nom'] ?? ''), 30);
+            if ($nom === '') throw new Avis('Escriu el teu nom.');
+            if ($mobil === '') throw new Avis('Torna a carregar la pàgina.');
+            return dades(function (&$d) use ($nom, $mobil) {
+                $d['jugadors'] ??= [];
+                $abans = $d['jugadors']['m' . $mobil] ?? '';
+                foreach ($d['jugadors'] as $k => $n) {
+                    if ($k !== 'm' . $mobil && minuscules($n) === minuscules($nom)) throw new Avis('Ja hi ha algú que es diu ' . $n . '. Afegeix-hi una inicial.');
+                }
+                if ($abans === '' && count($d['jugadors']) >= MAX_JUGADORS) throw new Avis('Ja no hi cap ningú més.');
+                $d['jugadors']['m' . $mobil] = $nom;
+                if ($abans !== '') { // si canvia de nom, no perd les cançons ni la nota
+                    $canvia = function (&$x) use ($mobil, $abans, $nom) {
+                        if (($x['mobil'] ?? '') === $mobil && $x['qui'] === $abans) $x['qui'] = $nom;
+                    };
+                    foreach ($d['cua'] as &$x) $canvia($x);
+                    unset($x);
+                    foreach ($d['fetes'] as &$x) $canvia($x);
+                    unset($x);
+                    if ($d['ara']) $canvia($d['ara']);
+                }
+                return estat($d, $mobil);
+            });
+
+        case 'cerca':
+            $q = retalla((string)($p['q'] ?? ''), 80);
+            if ($q === '') throw new Avis('Escriu una cançó o un artista.');
+            if ($d['clau'] === '') throw new Avis('El cercador no està activat. Enganxa un enllaç de YouTube.');
+            if (!preg_match('/karaoke/i', $q)) $q .= ' karaoke';
+            $k = 'c' . md5(strtolower($q));
+            if (isset($d['cerques'][$k])) return ['r' => $d['cerques'][$k]];
+            [$codi, $j] = baixa('https://www.googleapis.com/youtube/v3/search?' . http_build_query([
+                'part' => 'snippet', 'type' => 'video', 'videoEmbeddable' => 'true', 'maxResults' => 15, 'q' => $q, 'key' => $d['clau'],
+            ]));
+            if ($codi !== 200) {
+                $motiu = $j['error']['errors'][0]['reason'] ?? '';
+                if (in_array($motiu, ['quotaExceeded', 'rateLimitExceeded', 'dailyLimitExceeded'], true)) throw new Avis('S\'han acabat les cerques d\'avui. Encara pots enganxar enllaços de YouTube.');
+                throw new Avis('YouTube no ha acceptat la cerca. Revisa la clau de Google.');
+            }
+            $r = [];
+            foreach ($j['items'] ?? [] as $i) {
+                if (!isset($i['id']['videoId'])) continue;
+                $r[] = ['id' => $i['id']['videoId'],
+                        'titol' => html_entity_decode($i['snippet']['title'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                        'canal' => html_entity_decode($i['snippet']['channelTitle'], ENT_QUOTES | ENT_HTML5, 'UTF-8')];
+            }
+            dades(function (&$d) use ($k, $r) {
+                $d['cerques'][$k] = $r;
+                if (count($d['cerques']) > 200) $d['cerques'] = array_slice($d['cerques'], -150, null, true);
+            });
+            return ['r' => $r];
+
+        case 'enllac':
+            if (!preg_match('~(?:youtu\.be/|[?&]v=|/shorts/|/embed/|/live/)([\w-]{11})~', (string)($p['url'] ?? ''), $m)) throw new Avis('Això no sembla un enllaç de YouTube.');
+            [$codi, $j] = baixa('https://www.youtube.com/oembed?format=json&url=' . rawurlencode('https://www.youtube.com/watch?v=' . $m[1]));
+            if ($codi !== 200 || !isset($j['title'])) throw new Avis('Aquest vídeo no existeix o no es pot reproduir aquí.');
+            return ['r' => [['id' => $m[1], 'titol' => $j['title'], 'canal' => $j['author_name'] ?? '']]];
+
+        case 'demana':
+            $id = (string)($p['id'] ?? '');
+            $qui = retalla((string)($p['qui'] ?? ''), 30);
+            $titol = retalla((string)($p['titol'] ?? ''), 150);
+            if (!preg_match('/^[\w-]{11}$/', $id) || $titol === '') throw new Avis('Falta la cançó.');
+            if ($qui === '') throw new Avis('Escriu qui canta.');
+            return dades(function (&$d) use ($id, $qui, $titol, $mobil, $amf) {
+                if (!isset($d['jugadors']['m' . $mobil])) throw new Avis('Primer entra amb el teu nom.');
+                if (count($d['cua']) >= MAX_CUA) throw new Avis('La cua és plena.');
+                $meves = count(array_filter($d['cua'], fn($x) => $x['mobil'] === $mobil));
+                if (!$amf && $meves >= MAX_PER_MOBIL) throw new Avis('Ja tens ' . MAX_PER_MOBIL . ' cançons a la cua. Canta\'n una primer!');
+                $d['cua'][] = ['qid' => bin2hex(random_bytes(5)), 'id' => $id, 'titol' => $titol, 'qui' => $qui, 'mobil' => $mobil];
+                return estat($d, $mobil);
+            });
+
+        case 'treu':
+            return dades(function (&$d) use ($p, $mobil, $amf) {
+                $d['cua'] = array_values(array_filter($d['cua'], fn($x) =>
+                    $x['qid'] !== ($p['qid'] ?? '') || !($amf || ($mobil !== '' && $x['mobil'] === $mobil))));
+                return estat($d, $mobil);
+            });
+
+        case 'vota':
+            return dades(function (&$d) use ($p, $mobil) {
+                $v = (int)($p['vot'] ?? 0);
+                if ($mobil !== '' && $v >= 1 && $v <= 5 && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) {
+                    if ($d['ara']['mobil'] === $mobil) throw new Avis('No et pots votar a tu mateix!');
+                    $d['ara']['vots']['m' . $mobil] = $v;
+                }
+                return estat($d, $mobil);
+            });
+    }
+
+    if (!$amf) throw new Avis('Això només ho pot fer l\'amfitrió.');
+
+    switch ($accio) {
+        case 'seguent': // «de» evita saltar dues cançons si arriben dues ordres alhora
+            return dades(function (&$d) use ($p, $mobil) {
+                if (($d['ara']['qid'] ?? '') === (string)($p['de'] ?? '')) {
+                    if ($d['ara']) {
+                        $d['fetes'][] = ['titol' => $d['ara']['titol'], 'qui' => $d['ara']['qui'], 'nota' => mitjana($d['ara']['vots']), 'mobil' => $d['ara']['mobil']];
+                    }
+                    $s = array_shift($d['cua']);
+                    $d['ara'] = $s ? $s + ['vots' => []] : null;
+                }
+                return estat($d, $mobil);
+            });
+
+        case 'puja':
+            return dades(function (&$d) use ($p, $mobil) {
+                foreach ($d['cua'] as $i => $x) {
+                    if ($x['qid'] === ($p['qid'] ?? '')) {
+                        array_splice($d['cua'], $i, 1);
+                        array_unshift($d['cua'], $x);
+                        break;
+                    }
+                }
+                return estat($d, $mobil);
+            });
+
+        case 'festanova':
+            return dades(function (&$d) { festa_nova($d); return ['ok' => true]; });
+
+        case 'clau':
+            return dades(function (&$d) use ($p) { $d['clau'] = trim((string)($p['clau'] ?? '')); return ['ok' => true]; });
+    }
+    throw new Avis('Acció desconeguda.');
+}
+
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header('Cache-Control: no-store');
+
+if (isset($_GET['api'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new Avis('Petició no vàlida.');
+        $r = api((string)$_GET['api'], json_decode((string)file_get_contents('php://input'), true) ?: []);
+    } catch (Avis | RuntimeException $e) {
+        $r = ['error' => $e->getMessage()];
+    } catch (Throwable $e) {
+        error_log('Karaoke: ' . $e->getMessage());
+        $r = ['error' => 'Hi ha hagut un error al servidor.'];
+    }
+    echo json_encode($r, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
+/* ---------- Quina pantalla toca ---------- */
+$greu = '';
+try { $d = dades(fn(&$d) => $d); } catch (RuntimeException $e) { $d = []; $greu = $e->getMessage(); }
+$amf = es_amfitrio($d);
+$s = (string)($_GET['s'] ?? '');
+if ($greu) $vista = 'greu';
+elseif (!isset($d['pas'])) $vista = 'instala';
+elseif ($s !== '') $vista = 'mobil';
+elseif (!$amf) $vista = 'entra';
+elseif (isset($_GET['tv'])) $vista = 'tv';
+else $vista = 'inici';
+
+$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+$base = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . strtok($_SERVER['REQUEST_URI'] ?? '/', '?');
+$enllac = $amf ? $base . '?s=' . $d['codi'] : '';
+$js = fn($v) => json_encode($v, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE);
+?>
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Karaoke</title>
+<link href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root { --fons:#0f2f2b; --pla:#184540; --vora:#2c655d; --crema:#fff3dc; --fluix:#a9c9bf; --groc:#ffd23f; --corall:#ff7a59; }
+* { box-sizing:border-box; margin:0; }
+[hidden] { display:none !important; }
+body { background:var(--fons); color:var(--crema); font:16px/1.4 Figtree,system-ui,sans-serif; min-height:100vh; }
+h1,h2,.gran { font-family:"Bowlby One",Impact,sans-serif; font-weight:400; line-height:1.1; }
+button,input { font:inherit; }
+button,.boto { border:0; border-radius:12px; padding:12px 18px; min-height:46px; font-weight:800; background:var(--groc); color:#2a2100; cursor:pointer; text-decoration:none; display:inline-block; text-align:center; }
+button.suau,.boto.suau { background:var(--pla); color:var(--crema); border:1px solid var(--vora); }
+button:disabled { opacity:.5; }
+button:focus-visible,input:focus-visible,a:focus-visible { outline:3px solid var(--corall); outline-offset:2px; }
+input { width:100%; padding:12px 14px; min-height:48px; border-radius:12px; border:1px solid var(--vora); background:#0a2420; color:var(--crema); }
+input::placeholder { color:#84aba0; }
+label { display:block; font-weight:600; margin-bottom:6px; }
+.nota { color:var(--fluix); font-size:14px; }
+.pagina { max-width:560px; margin:0 auto; padding:22px 16px 90px; }
+.pagina h1 { font-size:32px; margin-bottom:16px; }
+.pagina h2 { font-size:19px; margin:30px 0 10px; }
+.camp { margin-bottom:16px; }
+.fila { display:flex; gap:8px; }
+.fila input { flex:1; min-width:0; }
+.llista { list-style:none; padding:0; }
+.llista li { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--pla); }
+.llista img { width:88px; aspect-ratio:16/9; object-fit:cover; border-radius:8px; flex:none; }
+.llista .txt { flex:1; min-width:0; overflow-wrap:anywhere; }
+.llista .txt b { display:block; font-size:15px; }
+.llista .txt span { color:var(--fluix); font-size:14px; }
+.llista button { padding:8px 12px; min-height:44px; flex:none; }
+.ara { background:var(--pla); border-radius:16px; padding:16px; }
+.ara .gran { font-size:22px; color:var(--groc); overflow-wrap:anywhere; }
+.llista .punts { font-weight:800; color:var(--groc); flex:none; }
+.vots { display:flex; gap:6px; margin-top:12px; }
+.vots button { flex:1; padding:0; font-size:24px; background:var(--fons); color:var(--vora); }
+.vots button.on { color:var(--groc); }
+#avis { position:fixed; left:16px; right:16px; bottom:16px; max-width:528px; margin:auto; padding:14px 16px; border-radius:12px; background:var(--crema); color:#12322e; font-weight:600; z-index:9; }
+
+/* Tele */
+.tv { height:100vh; display:grid; grid-template-columns:1fr 23vw; overflow:hidden; }
+#escena { position:relative; background:#000; min-width:0; }
+#video,#video iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
+#cartell { position:absolute; inset:0; z-index:2; background:var(--fons); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:4vw; gap:1.6vw; }
+#cartell .sobre { font-size:2vw; font-weight:600; color:var(--fluix); }
+#cartell .gran { font-size:6vw; color:var(--groc); overflow-wrap:anywhere; max-width:100%; }
+#cartell .sota { font-size:2.1vw; max-width:60vw; }
+#cartell button { font-size:1.8vw; padding:1.2vw 2.6vw; }
+#lateral { padding:1.4vw; display:flex; flex-direction:column; gap:1.1vw; min-height:0; }
+#qr { background:#fff; border-radius:1vw; padding:.8vw; }
+#qr svg { display:block; width:100%; height:auto; }
+#lateral .crida { font-size:1.35vw; font-weight:800; text-align:center; }
+#jugadors { font-size:1.05vw; color:var(--fluix); text-align:center; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; flex:none; }
+#cClas { list-style:none; padding:0; width:52vw; }
+#cClas li { display:flex; gap:1.4vw; align-items:baseline; font-size:2.3vw; padding:.7vw 0; border-bottom:1px solid var(--vora); text-align:left; }
+#cClas b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#cClas i { font-style:normal; font-weight:800; color:var(--groc); }
+#cClas li:first-child { font-size:3.2vw; }
+#cartell.clas .gran { font-size:3.6vw; color:var(--crema); }
+#cuaTv { list-style:none; padding:0; flex:1; min-height:0; overflow:hidden; }
+#cuaTv li { padding:.7vw 0; border-top:1px solid var(--vora); font-size:1.05vw; }
+#cuaTv b { display:block; font-size:1.4vw; }
+#cuaTv span { color:var(--fluix); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#mandos { display:flex; gap:.6vw; }
+#mandos button { flex:1; padding:.6vw; font-size:.95vw; min-height:0; }
+</style>
+</head>
+<body>
+
+<?php if ($vista === 'greu'): ?>
+<main class="pagina"><h1>No es pot engegar</h1><p><?= htmlspecialchars($greu) ?></p></main>
+
+<?php elseif ($vista === 'instala'): ?>
+<main class="pagina">
+  <h1>Prepara el karaoke</h1>
+  <form id="fInstala">
+    <div class="camp"><label for="pas">Contrasenya d'amfitrió</label>
+      <input id="pas" type="password" autocomplete="new-password" required minlength="4">
+      <p class="nota">Per obrir la pantalla de la tele i manar sobre la cua. Els convidats no la necessiten.</p></div>
+    <div class="camp"><label for="clau">Clau de YouTube (opcional)</label>
+      <input id="clau" autocomplete="off" spellcheck="false">
+      <p class="nota">Activa el cercador. Sense clau, es demanen cançons enganxant l'enllaç. La pots afegir més tard.</p></div>
+    <button>Comença</button>
+  </form>
+</main>
+
+<?php elseif ($vista === 'entra'): ?>
+<main class="pagina">
+  <h1>Karaoke</h1>
+  <p style="margin-bottom:18px">Si vens a cantar, escaneja el QR de la tele. Si ets l'amfitrió, entra aquí.</p>
+  <form id="fEntra">
+    <div class="camp"><label for="pas">Contrasenya d'amfitrió</label><input id="pas" type="password" autocomplete="current-password" required></div>
+    <button>Entra</button>
+  </form>
+</main>
+
+<?php elseif ($vista === 'inici'): ?>
+<main class="pagina">
+  <h1>Karaoke</h1>
+  <p style="margin-bottom:18px">Obre la pantalla de la tele a l'ordinador que hi tinguis connectat. Des del mòbil pots demanar cançons i manar sobre la cua.</p>
+  <p class="fila"><a class="boto" href="?tv">Pantalla de la tele</a> <a class="boto suau" href="?s=<?= htmlspecialchars($d['codi']) ?>">Mòbil</a></p>
+  <h2>Clau de YouTube</h2>
+  <form id="fClau"><div class="fila"><input id="clau" aria-label="Clau de YouTube" autocomplete="off" spellcheck="false" placeholder="<?= $d['clau'] !== '' ? 'Ja n\'hi ha una. Escriu per canviar-la' : 'Enganxa la clau' ?>" required><button>Desa</button></div></form>
+  <h2>Festa nova</h2>
+  <p class="nota" style="margin-bottom:10px">Esborra jugadors, cua i vots, i canvia el QR.</p>
+  <button class="suau" id="bNova">Comença una festa nova</button>
+</main>
+
+<?php elseif ($vista === 'mobil'): ?>
+<main class="pagina" id="pEntrada" hidden>
+  <h1>Entra al karaoke</h1>
+  <form id="fJuga">
+    <div class="camp"><label for="nom">El teu nom</label><input id="nom" maxlength="30" autocomplete="off" enterkeyhint="go" required>
+      <p class="nota" style="margin-top:6px">Sortirà a la tele i a la classificació.</p></div>
+    <div class="fila"><button>Entra</button><button type="button" class="suau" id="bTorna" hidden>Torna</button></div>
+  </form>
+  <div id="sDins" hidden><h2>Ja hi són</h2><p id="dins"></p></div>
+</main>
+<main class="pagina" id="pJoc" hidden>
+  <h1>Què vols cantar?</h1>
+  <p style="margin:-8px 0 16px">Jugues com a <b id="joNom"></b>. <button type="button" id="bNom" style="background:none;color:var(--groc);padding:8px;min-height:44px">Canvia el nom</button></p>
+  <div class="camp"><label for="qui">Qui canta aquesta cançó</label><input id="qui" maxlength="30" autocomplete="off">
+    <p class="nota" style="margin-top:6px">Si canteu en grup, posa-hi tots els noms. El grup tindrà nota pròpia.</p></div>
+  <form id="fCerca">
+    <label for="q" id="lq">Cançó o artista</label>
+    <div class="fila"><input id="q" autocomplete="off" enterkeyhint="search"><button id="bCerca">Busca</button></div>
+    <p class="nota" id="ajuda" style="margin-top:6px">També pots enganxar un enllaç de YouTube.</p>
+  </form>
+  <ul class="llista" id="resultats"></ul>
+  <section id="sAra" hidden><h2>Ara canta</h2>
+    <div class="ara"><div class="gran" id="araQui"></div><div id="araTitol"></div>
+      <div class="vots" id="vots"></div>
+      <button class="suau" id="bSalta" style="width:100%;margin-top:12px" hidden>Salta aquesta cançó</button></div></section>
+  <h2>Cua</h2>
+  <ul class="llista" id="cua"></ul>
+  <p class="nota" id="cuaBuida">Encara no hi ha ningú. Comences tu?</p>
+  <section id="sClas" hidden><h2>Classificació</h2><ol class="llista" id="clas"></ol></section>
+</main>
+
+<?php else: ?>
+<main class="tv">
+  <div id="escena"><div id="video"><div id="yt"></div></div>
+    <div id="cartell"><div class="sobre" id="cSobre"></div><div class="gran" id="cGran">Karaoke</div><ol id="cClas" hidden></ol><div class="sota" id="cSota">Prem per activar el so i la reproducció automàtica</div><button id="bComenca">Comença</button></div>
+  </div>
+  <aside id="lateral">
+    <div id="qr"></div><div class="crida">Escaneja i demana cançó</div>
+    <div id="jugadors"></div>
+    <ol id="cuaTv"></ol>
+    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bPle">Pantalla completa</button></div>
+  </aside>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<?php endif ?>
+
+<div id="avis" role="status" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const VISTA = <?= $js($vista) ?>, CODI = <?= $js($s) ?>, ENLLAC = <?= $js($enllac) ?>;
+const mem = { get(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(e){} } };
+let mobil = mem.get('karaoke-mobil');
+if (!mobil) { mobil = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2,'0')).join(''); mem.set('karaoke-mobil', mobil); }
+
+let tAvis;
+function avis(t) { $('avis').textContent = t; $('avis').hidden = false; clearTimeout(tAvis); tAvis = setTimeout(() => $('avis').hidden = true, 4000); }
+async function api(accio, dades = {}) {
+  let r;
+  try {
+    r = await (await fetch('?api=' + accio, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ s:CODI, mobil, ...dades }) })).json();
+  } catch (e) { throw new Error('No hi ha connexió amb el servidor.'); }
+  if (r.error) throw new Error(r.error);
+  return r;
+}
+function el(tag, props = {}, ...fills) { const e = Object.assign(document.createElement(tag), props); e.append(...fills); return e; }
+const nota = n => String(n).replace('.', ',') + ' ★';
+function formulari(id, f) { const x = $(id); if (x) x.onsubmit = async ev => { ev.preventDefault(); try { await f(); } catch (e) { avis(e.message); } }; }
+
+formulari('fInstala', async () => { await api('instala', { pas:$('pas').value, clau:$('clau').value }); location.reload(); });
+formulari('fEntra', async () => { await api('entra', { pas:$('pas').value }); location.reload(); });
+formulari('fClau', async () => { await api('clau', { clau:$('clau').value }); $('clau').value = ''; avis('Clau desada.'); });
+if ($('bNova')) $('bNova').onclick = async () => {
+  if (!confirm('Vols esborrar els jugadors, la cua i els vots?')) return;
+  try { await api('festanova'); location.reload(); } catch (e) { avis(e.message); }
+};
+
+/* ---------- Mòbil ---------- */
+if (VISTA === 'mobil') {
+  let estat = null, dibuixat = '';
+  let canviant = false;
+  $('nom').value = mem.get('karaoke-qui');
+  const pagina = () => { const joc = !!(estat && estat.jo) && !canviant; $('pJoc').hidden = !joc; $('pEntrada').hidden = joc; $('bTorna').hidden = !canviant; };
+  $('bNom').onclick = () => { canviant = true; $('nom').value = estat.jo; pagina(); $('nom').focus(); };
+  $('bTorna').onclick = () => { canviant = false; pagina(); };
+  formulari('fJuga', async () => {
+    const e = await api('juga', { nom:$('nom').value });
+    canviant = false; mem.set('karaoke-qui', e.jo); pinta(e); scrollTo(0, 0);
+  });
+
+  const pinta = e => {
+    const jo = estat ? estat.jo : '';
+    estat = e;
+    if (e.jo !== jo && (!$('qui').value || $('qui').value === jo)) $('qui').value = e.jo;
+    pagina();
+    if (JSON.stringify(e) === dibuixat) return; // no redibuixis sota el dit
+    dibuixat = JSON.stringify(e);
+    $('lq').textContent = e.cerca ? 'Cançó o artista' : 'Enllaç de YouTube';
+    $('ajuda').textContent = e.cerca ? 'També pots enganxar un enllaç de YouTube.' : 'Busca la versió karaoke a YouTube, copia l\'enllaç i enganxa\'l aquí.';
+    $('bCerca').textContent = e.cerca ? 'Busca' : 'Mira';
+    $('joNom').textContent = e.jo;
+    $('sDins').hidden = !e.jugadors.length; $('dins').textContent = e.jugadors.join(', ');
+    $('sClas').hidden = !e.classificacio.length;
+    $('clas').replaceChildren(...e.classificacio.map((x, i) => el('li', {},
+      el('div', { className:'txt' }, el('b', { textContent:(i + 1) + '. ' + x.qui }), el('span', { textContent:x.n === 1 ? '1 cançó' : x.n + ' cançons' })),
+      el('div', { className:'punts', textContent:nota(x.nota) }))));
+    $('sAra').hidden = !e.ara;
+    if (e.ara) {
+      $('araQui').textContent = e.ara.qui; $('araTitol').textContent = e.ara.titol;
+      $('bSalta').hidden = !e.amfitrio;
+      $('vots').hidden = e.ara.meva;
+      $('vots').replaceChildren(...[1,2,3,4,5].map(n => {
+        const b = el('button', { type:'button', textContent:'★', className: n <= e.ara.meuVot ? 'on' : '', onclick: () => fes('vota', { qid:e.ara.qid, vot:n }) });
+        b.setAttribute('aria-label', n + ' de 5'); return b;
+      }));
+    }
+    $('cuaBuida').hidden = e.cua.length > 0;
+    $('cua').replaceChildren(...e.cua.map((x, i) => {
+      const li = el('li', {}, el('div', { className:'txt' }, el('b', { textContent:(i+1) + '. ' + x.qui }), el('span', { textContent:x.titol })));
+      if (e.amfitrio && i > 0) { li.append(el('button', { className:'suau', textContent:'Primer', onclick:() => fes('puja', { qid:x.qid }) })); }
+      if (e.amfitrio || x.meva) li.append(el('button', { className:'suau', textContent:'Treu', onclick:() => fes('treu', { qid:x.qid }) }));
+      return li;
+    }));
+  };
+  const fes = async (a, d) => { try { pinta(await api(a, d)); return true; } catch (e) { avis(e.message); return false; } };
+  $('bSalta').onclick = () => estat && estat.ara && fes('seguent', { de:estat.ara.qid });
+
+  formulari('fCerca', async () => {
+    const q = $('q').value.trim(); if (!q) return;
+    const link = /youtu\.?be/i.test(q);
+    $('bCerca').disabled = true;
+    try {
+      const { r } = link || (estat && !estat.cerca) ? await api('enllac', { url:q }) : await api('cerca', { q });
+      if (!r.length) avis('No he trobat res. Prova-ho amb altres paraules.');
+      $('q').blur();
+      $('resultats').replaceChildren(...r.map(v => el('li', {},
+        el('img', { src:'https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg', alt:'', loading:'lazy' }),
+        el('div', { className:'txt' }, el('b', { textContent:v.titol }), el('span', { textContent:v.canal })),
+        el('button', { textContent:'Canta', onclick: async ev => {
+          if (!$('qui').value.trim()) { $('qui').focus(); return avis('Primer escriu qui canta.'); }
+          const b = ev.currentTarget; b.disabled = true;
+          if (await fes('demana', { id:v.id, titol:v.titol, qui:$('qui').value })) { $('resultats').replaceChildren(); $('q').value = ''; $('qui').value = estat.jo; avis('Ja ets a la cua!'); }
+          b.disabled = false;
+        } }))));
+    } finally { $('bCerca').disabled = false; }
+  });
+  const volta = async () => { if (!document.hidden) { try { pinta(await api('estat')); } catch (e) { avis(e.message); } } setTimeout(volta, 3000); };
+  volta();
+}
+
+/* ---------- Tele ---------- */
+if (VISTA === 'tv') {
+  let codiQr = '';
+  const pintaQr = codi => { if (codi === codiQr) return; codiQr = codi; const url = ENLLAC.split('?')[0] + '?s=' + codi;
+  try { const q = qrcode(0, 'M'); q.addData(url); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize:4, margin:2, scalable:true }); }
+  catch (e) { $('qr').textContent = url; $('qr').style.cssText = 'color:#000;overflow-wrap:anywhere'; } };
+
+  let yt = null, estat = null, fase = 'parat', qid = '', rellotge, ocupat = false, torn = 0;
+  // fases: parat (abans de començar) · espera · intro · canta · nota
+  const cartell = (sobre, gran, sota) => { $('cSobre').textContent = sobre; $('cGran').textContent = gran; $('cSota').textContent = sota; $('cClas').hidden = true; $('cartell').className = ''; $('cartell').hidden = false; };
+  const cartellClas = sota => {
+    cartell('', 'Classificació', sota);
+    $('cartell').className = 'clas'; $('cClas').hidden = false;
+    $('cClas').replaceChildren(...estat.classificacio.slice(0, 6).map((x, i) => el('li', {}, el('span', { textContent:i + 1 }), el('b', { textContent:x.qui }), el('i', { textContent:nota(x.nota) }))));
+  };
+  const compte = (n, cada, fi) => { clearInterval(rellotge); cada(n); rellotge = setInterval(() => { if (--n <= 0) { clearInterval(rellotge); fi(); } else cada(n); }, 1000); };
+
+  function intro(a) {
+    fase = 'intro'; qid = a.qid; yt.stopVideo(); $('bPausa').textContent = 'Pausa';
+    compte(8, n => cartell('Al micro! Comença en ' + n, a.qui, a.titol), () => { fase = 'canta'; $('cartell').hidden = true; yt.loadVideoById(a.id); });
+  }
+  function acaba() {
+    if (fase !== 'canta') return;
+    fase = 'nota';
+    compte(16, n => { const a = estat.ara; if (!a) return;
+      const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : 'Vota des del mòbil';
+      if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
+      cartell(a.nvots ? a.qui + ' s\'emporta' : 'Un aplaudiment per a', a.nvots ? nota(a.mitjana) : a.qui, a.nvots ? a.nvots + (a.nvots === 1 ? ' vot' : ' vots') + '. ' + seg : seg);
+    }, seguent);
+  }
+  async function seguent() {
+    if (ocupat) return;
+    ocupat = true; torn++; clearInterval(rellotge);
+    try { rep(await api('seguent', { de: estat && estat.ara ? estat.ara.qid : '' })); }
+    catch (e) { avis(e.message); rellotge = setTimeout(() => { if (fase === 'nota') seguent(); }, 3000); }
+    finally { ocupat = false; }
+  }
+  function rep(e) {
+    estat = e; pintaQr(e.codi);
+    const caben = 7;
+    $('cuaTv').replaceChildren(...e.cua.slice(0, caben).map(x => el('li', {}, el('b', { textContent:x.qui }), el('span', { textContent:x.titol }))),
+      ...(e.cua.length > caben ? [el('li', { textContent:'i ' + (e.cua.length - caben) + ' més' })] : []));
+    $('jugadors').textContent = e.jugadors.length ? 'Hi som: ' + e.jugadors.join(', ') : '';
+    if (fase === 'parat') return;
+    if (e.ara) { if (e.ara.qid !== qid) intro(e.ara); return; }
+    if (qid || fase !== 'espera') { clearInterval(rellotge); yt.stopVideo(); }
+    fase = 'espera'; qid = '';
+    if (e.classificacio.length) cartellClas('Demana una altra cançó des del mòbil');
+    else cartell('', 'Qui comença?', 'Escaneja el QR i demana la primera cançó');
+  }
+  const volta = async () => {
+    if (!ocupat) {
+      try {
+        const t = torn, e = await api('estat');
+        if (!ocupat && t === torn) { // descarta respostes antigues
+          rep(e); if (fase === 'espera' && e.cua.length) await seguent(); }
+      } catch (er) { avis(er.message); }
+    }
+    setTimeout(volta, 2000);
+  };
+
+  $('bComenca').disabled = true;
+  window.onYouTubeIframeAPIReady = () => {
+    yt = new YT.Player('yt', { width:'100%', height:'100%', playerVars:{ autoplay:0, rel:0, playsinline:1, origin:location.origin },
+      events:{
+        onReady: () => { $('bComenca').disabled = false; },
+        onStateChange: ev => { if (ev.data === 0) acaba(); if (ev.data === 1) $('bPausa').textContent = 'Pausa'; if (ev.data === 2) $('bPausa').textContent = 'Continua'; },
+        onError: () => { if (fase !== 'canta') return; fase = 'nota'; avis('Aquest vídeo no es pot reproduir aquí. Passem al següent.'); setTimeout(seguent, 3000); }
+      } });
+  };
+  document.head.append(el('script', { src:'https://www.youtube.com/iframe_api', onerror:() => avis('No s\'ha pogut carregar YouTube.') }));
+
+  $('bComenca').onclick = () => { $('bComenca').remove(); fase = 'espera'; if (estat) rep(estat); };
+  $('bSalta').onclick = () => { if (estat && estat.ara && fase !== 'parat') seguent(); };
+  $('bPausa').onclick = () => { if (fase === 'canta') yt.getPlayerState() === 2 ? yt.playVideo() : yt.pauseVideo(); };
+  $('bPle').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => avis('Prem F11 per a la pantalla completa.'));
+  if (navigator.wakeLock) { const w = () => navigator.wakeLock.request('screen').catch(() => {}); w(); document.addEventListener('visibilitychange', () => { if (!document.hidden) w(); }); }
+  volta();
+}
+</script>
+</body>
+</html>
