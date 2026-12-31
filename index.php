@@ -152,6 +152,17 @@ function cerca_yt(array $d, string $q): array {
                 'titol' => html_entity_decode($i['snippet']['title'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
                 'canal' => html_entity_decode($i['snippet']['channelTitle'], ENT_QUOTES | ENT_HTML5, 'UTF-8')];
     }
+    if ($r) {
+        [$codi, $j] = baixa('https://www.googleapis.com/youtube/v3/videos?' . http_build_query(['part' => 'status,contentDetails', 'id' => implode(',', array_column($r, 'id')), 'key' => $d['clau']]));
+        if ($codi === 200 && !empty($j['items'])) {
+            $bons = [];
+            foreach ($j['items'] as $v) {
+                $reg = $v['contentDetails']['regionRestriction'] ?? [];
+                if (($v['status']['embeddable'] ?? true) && !in_array('ES', $reg['blocked'] ?? [], true) && (!isset($reg['allowed']) || in_array('ES', $reg['allowed'], true))) $bons[] = $v['id'];
+            }
+            $r = array_values(array_filter($r, fn($x) => in_array($x['id'], $bons, true)));
+        }
+    }
     dades(function (&$d) use ($k, $r) {
         $d['cerques'][$k] = $r;
         if (count($d['cerques']) > 200) $d['cerques'] = array_slice($d['cerques'], -150, null, true);
@@ -364,7 +375,7 @@ function api(string $accio, array $p): array {
             if (!$a || $a['qid'] !== $qid || $a['id'] !== ($p['id'] ?? '')) return estat($d, $mobil);
             $alt = $a['alt'] ?? [];
             if (!$alt && empty($a['recerca'])) {
-                try { $alt = array_slice(array_diff(array_column(cerca_yt($d, $a['titol']), 'id'), [$a['id']]), 0, 4); } catch (Avis $e) {}
+                try { $alt = array_slice(array_diff(array_column(cerca_yt($d, $a['titol']), 'id'), [$a['id']]), 0, 9); } catch (Avis $e) {}
             }
             return dades(function (&$d) use ($qid, $alt, $mobil) {
                 if ($d['ara'] && $d['ara']['qid'] === $qid && $alt) {
@@ -654,7 +665,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
     <div id="ronda" hidden></div>
     <ol id="jugadors"></ol>
     <ol id="cuaTv"></ol>
-    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bPle">Pantalla completa</button><button class="suau" id="bSurt">Surt</button></div>
+    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bAltre">Un altre vídeo</button><button class="suau" id="bPle">Pantalla gran</button><button class="suau" id="bSurt" style="grid-column:span 2">Surt</button></div>
   </aside>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
@@ -1003,7 +1014,9 @@ if (VISTA === 'tv') {
   const extra = (...fills) => { $('cExtra').replaceChildren(...fills); $('cExtra').hidden = false; };
   const compte = (n, cada, fi) => { clearInterval(rellotge); cada(n); rellotge = setInterval(() => { if (--n <= 0) { clearInterval(rellotge); fi(); } else cada(n); }, 1000); };
 
-  let tic, segon = false;
+  let tic, segon = false, sona = false, tocat = 0, marca = 0;
+  /* YouTube pot donar uns instants el temps del vídeo anterior: comptem nosaltres mentre sona */
+  function posa(id) { sona = false; tocat = 0; marca = performance.now(); yt.setVolume(100); yt.loadVideoById(id); }
   function banda(t, nou) { $('banda').textContent = t; $('banda').hidden = !t; $('banda').className = nou ? 'nou' : ''; }
   function para() { clearInterval(tic); banda(''); if (yt) yt.stopVideo(); }
   function intro(a) {
@@ -1014,14 +1027,30 @@ if (VISTA === 'tv') {
       cartell('Al micro! Comença en ' + n, a.qui, sota, repte ? '' : a.av);
       if (repte) { $('cartell').className = 'dens'; extra(el('div', { className:'repte', textContent:repte })); }
     }, () => {
-      fase = 'canta'; segon = false; $('cartell').hidden = true; banda(repte || ''); yt.setVolume(100); yt.loadVideoById(a.id); api('ini', { qid:a.qid }).catch(() => {});
+      fase = 'canta'; segon = false; $('cartell').hidden = true; banda(repte || ''); posa(a.id); api('ini', { qid:a.qid }).catch(() => {});
       if (a.tall) tic = setInterval(() => rellotgeCanco(a), 500);
     });
+  }
+  let canviant = false;
+  async function altreVideo(error) {
+    if (fase !== 'canta' || !estat.ara || canviant) return;
+    const q = qid, id = estat.ara.id; let e = null;
+    canviant = true; torn++;
+    avis(error ? 'Aquest vídeo no es pot reproduir aquí. En provo un altre…' : 'Busco un altre vídeo…');
+    try { e = await api('alternativa', { qid:q, id }); } catch (er) {}
+    canviant = false;
+    if (qid !== q || fase !== 'canta') return;
+    if (e && e.ara && e.ara.qid === q && e.ara.id !== id) { estat = e; segon = false; if (e.ara.reptes && e.ara.reptes[0]) banda(e.ara.reptes[0]); return posa(e.ara.id); }
+    if (!error) return avis('No hi ha cap altre vídeo d\'aquesta cançó.');
+    fase = 'nota'; avis('No hi ha cap altre vídeo d\'aquesta cançó. Passem al següent.'); setTimeout(seguent, 3000);
   }
   /* Talla la cançó, baixant el volum al final, i canvia el repte a la meitat */
   function rellotgeCanco(a) {
     if (fase !== 'canta') return;
-    const t = yt.getCurrentTime() || 0, queda = Math.max(0, Math.ceil(a.tall - t));
+    const araMs = performance.now();
+    if (sona) tocat += (araMs - marca) / 1000;
+    marca = araMs;
+    const t = tocat, queda = Math.max(0, Math.ceil(a.tall - t));
     pintaRonda(Math.floor(queda / 60) + ':' + String(queda % 60).padStart(2, '0'));
     if (a.reptes && a.reptes[1] && !segon && t >= a.tall / 2) { segon = true; banda('Canvi! ' + a.reptes[1], true); }
     if (queda <= 4) yt.setVolume(Math.max(0, queda * 22));
@@ -1101,7 +1130,8 @@ if (VISTA === 'tv') {
   function pintaRepos() {
     const j = estat.joc, s = j.seguent, k = JSON.stringify([s, j.falten]); if (k === salaVista) return; salaVista = k;
     cartell('Ronda ' + s.n + ' de 5', s.nom, j.falten.length ? 'Encara han de triar cançó: ' + j.falten.join(', ') : 'Quan estigueu a punt, comenceu');
-    extra(el('p', { textContent:s.text }), botoRonda(j.falten.length ? 'Comença igualment' : 'Comença la ronda', s.n, false));
+    extra(el('p', { textContent:s.text }), el('div', {}, botoRonda(j.falten.length ? 'Comença igualment' : 'Comença la ronda', s.n, false), ' ',
+      el('button', { className:'mou suau', textContent:'Repeteix la ronda ' + j.ronda.n, onclick:() => { if (confirm('Vols repetir la ronda ' + j.ronda.n + '? S\'esborren les seves notes.')) mana('enrere', { n:j.ronda.n }); } })));
   }
   function sorteig(e, n) {
     fase = 'ordre'; qid = ''; salaVista = '';
@@ -1197,17 +1227,8 @@ if (VISTA === 'tv') {
     yt = new YT.Player('yt', { width:'100%', height:'100%', playerVars:{ autoplay:0, rel:0, playsinline:1, origin:location.origin },
       events:{
         onReady: () => { $('bComenca').disabled = false; },
-        onStateChange: ev => { if (ev.data === 0) acaba(); if (ev.data === 1) $('bPausa').textContent = 'Pausa'; if (ev.data === 2) $('bPausa').textContent = 'Continua'; },
-        onError: async () => {
-          if (fase !== 'canta' || !estat.ara) return;
-          const q = qid, id = estat.ara.id; let e = null;
-          avis('Aquest vídeo no es pot reproduir aquí. En provo un altre…');
-          torn++;
-          try { e = await api('alternativa', { qid:q, id }); } catch (er) {}
-          if (qid !== q || fase !== 'canta') return;
-          if (e && e.ara && e.ara.qid === q && e.ara.id !== id) { estat = e; yt.loadVideoById(e.ara.id); return; }
-          fase = 'nota'; avis('No hi ha cap altre vídeo d\'aquesta cançó. Passem al següent.'); setTimeout(seguent, 3000);
-        }
+        onStateChange: ev => { sona = ev.data === 1; if (ev.data === 0) acaba(); if (ev.data === 1) $('bPausa').textContent = 'Pausa'; if (ev.data === 2) $('bPausa').textContent = 'Continua'; },
+        onError: () => altreVideo(true)
       } });
   };
   document.head.append(el('script', { src:'https://www.youtube.com/iframe_api', onerror:() => avis('No s\'ha pogut carregar YouTube.') }));
@@ -1215,6 +1236,7 @@ if (VISTA === 'tv') {
   $('bComenca').onclick = () => { $('bComenca').remove(); fase = 'espera'; if (estat) rep(estat); };
   $('bSalta').onclick = () => { if (estat && estat.ara && fase !== 'parat') seguent(); };
   $('bPausa').onclick = () => { if (fase === 'canta') yt.getPlayerState() === 2 ? yt.playVideo() : yt.pauseVideo(); };
+  $('bAltre').onclick = () => altreVideo(false);
   $('bPle').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => avis('Prem F11 per a la pantalla completa.'));
   $('bSurt').onclick = () => {
     if (fase !== 'parat' && !confirm('Vols sortir a la pàgina d\'inici?\n\nLa partida queda desada: hi podràs tornar amb els mateixos jugadors, cua i notes.')) return;

@@ -276,6 +276,17 @@ function api_joc(string $accio, array $p, array $d, string $mobil, bool $amf): ?
                 return estat($d, $mobil);
             });
 
+        case 'enrere': // desfà l'última ronda jugada per poder-la repetir
+            return dades(function (&$d) use ($p, $mobil) {
+                $r = $d['joc']['ronda'];
+                if ($d['joc']['fase'] !== 'resum' || $r < 1 || $r !== (int)($p['n'] ?? 0)) return estat($d, $mobil);
+                $d['fetes'] = array_values(array_filter($d['fetes'], fn($x) => $x['ronda'] !== $r));
+                $d['joc']['comodi'] = array_filter($d['joc']['comodi'], fn($x) => $x < $r);
+                $d['joc']['ronda'] = $r - 1;
+                if ($r === 1) $d['joc']['fase'] = 'sala';
+                return estat($d, $mobil);
+            });
+
         case 'expulsa':
             return dades(function (&$d) use ($p, $mobil) {
                 if ($d['joc']['fase'] === 'sala') {
@@ -297,7 +308,7 @@ function api_joc(string $accio, array $p, array $d, string $mobil, bool $amf): ?
                 dades(function (&$d) use ($qid, $ids) {
                     if (!$d['ara'] || $d['ara']['qid'] !== $qid) return;
                     $d['ara']['id'] = $ids[0] ?? '';
-                    $d['ara']['alt'] = array_slice($ids, 1, 4);
+                    $d['ara']['alt'] = array_slice($ids, 1, 9);
                     $d['ara']['falla'] = !$ids;
                 });
             }
