@@ -266,10 +266,10 @@ function api(string $accio, array $p): array {
 
         case 'vota':
             return dades(function (&$d) use ($p, $mobil) {
-                $v = (int)($p['vot'] ?? 0);
-                if ($mobil !== '' && $v >= 1 && $v <= 5 && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) {
+                $v = $p['vot'] ?? null;
+                if ($mobil !== '' && is_numeric($v) && $v >= 1 && $v <= 10 && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')) {
                     if ($d['ara']['mobil'] === $mobil) throw new Avis('No et pots votar a tu mateix!');
-                    $d['ara']['vots']['m' . $mobil] = $v;
+                    $d['ara']['vots']['m' . $mobil] = round((float)$v, 1);
                 }
                 return estat($d, $mobil);
             });
@@ -280,7 +280,7 @@ function api(string $accio, array $p): array {
             $n = $p['nota'] ?? null;
             if ($mobil !== '' && is_numeric($n) && $d['ara'] && $d['ara']['qid'] === ($p['qid'] ?? '')
                 && $d['ara']['mobil'] === $mobil && empty($d['ara']['fi'])) {
-                $d['ara']['maquina'] = round(max(1, min(5, (float)$n)), 1);
+                $d['ara']['maquina'] = round(max(1, min(10, (float)$n)), 1);
             }
             return ['ok' => true];
         });
@@ -409,9 +409,11 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #avatars button { padding:0; height:52px; font-size:28px; background:var(--pla); border:2px solid transparent; }
 #avatars button[aria-pressed=true] { border-color:var(--groc); background:var(--vora); }
 #avatars button:disabled { opacity:.2; }
-.vots { display:flex; gap:6px; margin-top:12px; }
-.vots button { flex:1; padding:0; font-size:24px; background:var(--fons); color:var(--vora); }
-.vots button.on { color:var(--groc); }
+#vots { margin-top:14px; }
+.vot { align-items:center; justify-content:space-between; }
+.vot button { width:52px; padding:0; font-size:24px; background:var(--fons); }
+#vNum { font-size:42px; font-variant-numeric:tabular-nums; }
+#vBarra { padding:0; border:0; background:none; accent-color:var(--groc); margin:6px 0 10px; }
 #avis { position:fixed; left:16px; right:16px; bottom:16px; max-width:528px; margin:auto; padding:14px 16px; border-radius:12px; background:var(--crema); color:#12322e; font-weight:600; z-index:9; }
 
 /* Tele */
@@ -513,7 +515,10 @@ label { display:block; font-weight:600; margin-bottom:6px; }
   <ul class="llista" id="resultats"></ul>
   <section id="sAra" hidden><h2>Ara canta</h2>
     <div class="ara"><div class="gran" id="araQui"></div><div id="araTitol"></div>
-      <div class="vots" id="vots"></div>
+      <div id="vots">
+        <div class="fila vot"><button type="button" class="suau" id="vMenys" aria-label="Baixa una dècima">−</button><output class="gran" id="vNum" for="vBarra"></output><button type="button" class="suau" id="vMes" aria-label="Puja una dècima">+</button></div>
+        <input type="range" id="vBarra" min="1" max="10" step="0.1" value="5" aria-label="Nota d'1 a 10">
+        <button type="button" id="bVota" style="width:100%">Vota</button></div>
       <button class="suau" id="bSalta" style="width:100%;margin-top:12px" hidden>Salta aquesta cançó</button></div></section>
   <h2>Cua</h2>
   <ul class="llista" id="cua"></ul>
@@ -557,7 +562,7 @@ async function api(accio, dades = {}) {
 }
 function el(tag, props = {}, ...fills) { const e = Object.assign(document.createElement(tag), props); e.append(...fills); return e; }
 const llistaJug = e => e.jugadors.map((n, i) => e.avatars[i] + '\u00a0' + n).join('  ');
-const nota = n => String(n).replace('.', ',') + ' ★';
+const nota = n => Number(n).toFixed(1).replace('.', ',');
 function formulari(id, f) { const x = $(id); if (x) x.onsubmit = async ev => { ev.preventDefault(); try { await f(); } catch (e) { avis(e.message); } }; }
 
 formulari('fInstala', async () => { await api('instala', { pas:$('pas').value, clau:$('clau').value }); location.reload(); });
@@ -589,7 +594,7 @@ function to(b, freq) {
   const d = c[t - 1] - 2 * c[t] + c[t + 1], fi = d ? (c[t - 1] - c[t + 1]) / (2 * d) : 0;
   return { hz:freq / (t + fi), clar:millor, rms };
 }
-/** Nota d'1 a 5 a partir de les mostres [{ rms, cents|null }], una cada PAS segons. null si gairebé no s'ha sentit cantar. */
+/** Nota d'1 a 10 a partir de les mostres [{ rms, cents|null }], una cada PAS segons. null si gairebé no s'ha sentit cantar. */
 const PAS = 0.05;
 function puntua(m) {
   if (m.length < 200) return null;
@@ -616,7 +621,7 @@ function puntua(m) {
   const con = entre(total / m.length, .05, .3);
   const alt = notes.map(x => x.c).sort((a, b) => a - b), exp = entre(quantil(alt, .9) - quantil(alt, .1), 100, 900);
   const t = .4 * afi + .2 * est + .25 * con + .15 * exp;
-  return { nota:Math.round((1 + 4 * Math.pow(t, .8)) * 10) / 10, det:[['Afinació', afi], ['Estabilitat', est], ['Constància', con], ['Expressió', exp]] };
+  return { nota:Math.round((1 + 9 * Math.pow(t, .8)) * 10) / 10, det:[['Afinació', afi], ['Estabilitat', est], ['Constància', con], ['Expressió', exp]] };
 }
 
 /* ---------- Mòbil ---------- */
@@ -665,10 +670,7 @@ if (VISTA === 'mobil') {
       $('araQui').textContent = e.ara.av + ' ' + e.ara.qui; $('araTitol').textContent = e.ara.titol;
       $('bSalta').hidden = !e.amfitrio;
       $('vots').hidden = e.ara.meva;
-      $('vots').replaceChildren(...[1,2,3,4,5].map(n => {
-        const b = el('button', { type:'button', textContent:'★', className: n <= e.ara.meuVot ? 'on' : '', onclick: () => fes('vota', { qid:e.ara.qid, vot:n }) });
-        b.setAttribute('aria-label', n + ' de 5'); return b;
-      }));
+      pintaVot();
     }
     $('cuaBuida').hidden = e.cua.length > 0;
     $('cua').replaceChildren(...e.cua.map((x, i) => {
@@ -678,6 +680,24 @@ if (VISTA === 'mobil') {
       return li;
     }));
   };
+  /* Vot d'1 a 10: la barra només es recol·loca quan canvia la cançó, no mentre l'arrossegues */
+  let votQid = '';
+  const mostraVot = () => {
+    $('vNum').textContent = nota($('vBarra').value);
+    const meu = estat && estat.ara ? estat.ara.meuVot : 0;
+    $('bVota').disabled = !!meu && Number($('vBarra').value) === meu;
+    $('bVota').textContent = !meu ? 'Vota' : $('bVota').disabled ? 'Has votat un ' + nota(meu) : 'Canvia el vot';
+  };
+  const pintaVot = () => {
+    if (estat.ara.qid !== votQid) { votQid = estat.ara.qid; $('vBarra').value = estat.ara.meuVot || 5; }
+    mostraVot();
+  };
+  const mouVot = x => { $('vBarra').value = (Number($('vBarra').value) + x).toFixed(1); mostraVot(); };
+  $('vBarra').oninput = mostraVot;
+  $('vMenys').onclick = () => mouVot(-.1);
+  $('vMes').onclick = () => mouVot(.1);
+  $('bVota').onclick = () => estat && estat.ara && fes('vota', { qid:estat.ara.qid, vot:Number($('vBarra').value) });
+
   /* Puntuació amb el micro del mòbil de qui canta */
   let orella = null, sempre = false, resultat = null, intentat = '';
   function calla() {
