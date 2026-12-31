@@ -10,6 +10,8 @@ const CAP = "<?php http_response_code(404); exit; ?>\n";
 const MAX_PER_MOBIL = 5;
 const MAX_CUA = 100;
 const MAX_JUGADORS = 80;
+const AVATARS = ['🦊','🐼','🐸','🦁','🐯','🐷','🐮','🐔','🐙','🦄','🐝','🦋','🐢','🐬','🦈','🦖','🐲','🦉','🦜','🐧',
+    '🐺','🐨','🐵','🦔','👽','🤖','👻','🤠','😎','🥳','🤡','🧙','🧛','🧜','🦸','🎸','👑','🌵','🍕','⚡'];
 
 /* ---------- Dades ---------- */
 
@@ -45,6 +47,7 @@ function festa_nova(array &$d): void {
     $d['cua'] = [];
     $d['fetes'] = [];
     $d['jugadors'] = [];
+    $d['avatars'] = [];
 }
 
 function es_amfitrio(array $d): bool {
@@ -72,6 +75,14 @@ function minuscules(string $s): string {
     return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
 }
 
+/** Avatar del jugador que es diu així; els grups en tenen un de comú. */
+function avatar(array $d, string $qui): string {
+    foreach ($d['jugadors'] ?? [] as $k => $n) {
+        if (minuscules($n) === minuscules($qui)) return $d['avatars'][$k] ?? '🎤';
+    }
+    return '👥';
+}
+
 /** Mitjana de totes les cançons votades de cada nom, inclosa la que sona ara. */
 function classificacio(array $d): array {
     $fetes = $d['fetes'];
@@ -83,7 +94,7 @@ function classificacio(array $d): array {
         $per[$k]['qui'] ??= $x['qui'];
         $per[$k]['notes'][] = $x['nota'];
     }
-    $r = array_map(fn($x) => ['qui' => $x['qui'], 'nota' => mitjana($x['notes']), 'n' => count($x['notes'])], array_values($per));
+    $r = array_map(fn($x) => ['qui' => $x['qui'], 'av' => avatar($d, $x['qui']), 'nota' => mitjana($x['notes']), 'n' => count($x['notes'])], array_values($per));
     usort($r, fn($a, $b) => [$b['nota'], $b['n']] <=> [$a['nota'], $a['n']]);
     return $r;
 }
@@ -102,7 +113,7 @@ function baixa(string $url): array {
 }
 
 function estat(array $d, string $mobil): array {
-    $item = fn($x) => ['qid' => $x['qid'], 'id' => $x['id'], 'titol' => $x['titol'], 'qui' => $x['qui'], 'meva' => $mobil !== '' && $x['mobil'] === $mobil];
+    $item = fn($x) => ['qid' => $x['qid'], 'id' => $x['id'], 'titol' => $x['titol'], 'qui' => $x['qui'], 'av' => avatar($d, $x['qui']), 'meva' => $mobil !== '' && $x['mobil'] === $mobil];
     $ara = null;
     if (!empty($d['ara'])) {
         $ara = $item($d['ara']) + [
@@ -113,6 +124,7 @@ function estat(array $d, string $mobil): array {
     $jug = $d['jugadors'] ?? [];
     return ['ara' => $ara, 'cua' => array_map($item, $d['cua']), 'classificacio' => classificacio($d),
             'jugadors' => array_values($jug), 'jo' => $jug['m' . $mobil] ?? '',
+            'avatars' => array_map(fn($n) => avatar($d, $n), array_values($jug)), 'joAv' => $d['avatars']['m' . $mobil] ?? '',
             'cerca' => $d['clau'] !== '', 'amfitrio' => es_amfitrio($d), 'codi' => es_amfitrio($d) ? $d['codi'] : ''];
 }
 
@@ -159,13 +171,21 @@ function api(string $accio, array $p): array {
             $nom = retalla((string)($p['nom'] ?? ''), 30);
             if ($nom === '') throw new Avis('Escriu el teu nom.');
             if ($mobil === '') throw new Avis('Torna a carregar la pàgina.');
-            return dades(function (&$d) use ($nom, $mobil) {
+            $av = (string)($p['av'] ?? '');
+            return dades(function (&$d) use ($nom, $av, $mobil) {
                 $d['jugadors'] ??= [];
+                $d['avatars'] ??= [];
                 $abans = $d['jugadors']['m' . $mobil] ?? '';
                 foreach ($d['jugadors'] as $k => $n) {
                     if ($k !== 'm' . $mobil && minuscules($n) === minuscules($nom)) throw new Avis('Ja hi ha algú que es diu ' . $n . '. Afegeix-hi una inicial.');
                 }
                 if ($abans === '' && count($d['jugadors']) >= MAX_JUGADORS) throw new Avis('Ja no hi cap ningú més.');
+                $altres = $d['avatars'];
+                unset($altres['m' . $mobil]);
+                $lliures = array_values(array_diff(AVATARS, $altres)) ?: AVATARS; // si s'acaben, es poden repetir
+                if (!in_array($av, AVATARS, true)) $av = $d['avatars']['m' . $mobil] ?? $lliures[array_rand($lliures)];
+                if (!in_array($av, $lliures, true)) throw new Avis('Algú acaba de triar aquest avatar. Agafa\'n un altre.');
+                $d['avatars']['m' . $mobil] = $av;
                 $d['jugadors']['m' . $mobil] = $nom;
                 if ($abans !== '') { // si canvia de nom, no perd les cançons ni la nota
                     $canvia = function (&$x) use ($mobil, $abans, $nom) {
@@ -357,6 +377,10 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 .ara { background:var(--pla); border-radius:16px; padding:16px; }
 .ara .gran { font-size:22px; color:var(--groc); overflow-wrap:anywhere; }
 .llista .punts { font-weight:800; color:var(--groc); flex:none; }
+#avatars { display:grid; grid-template-columns:repeat(auto-fill,minmax(50px,1fr)); gap:8px; }
+#avatars button { padding:0; height:52px; font-size:28px; background:var(--pla); border:2px solid transparent; }
+#avatars button[aria-pressed=true] { border-color:var(--groc); background:var(--vora); }
+#avatars button:disabled { opacity:.2; }
 .vots { display:flex; gap:6px; margin-top:12px; }
 .vots button { flex:1; padding:0; font-size:24px; background:var(--fons); color:var(--vora); }
 .vots button.on { color:var(--groc); }
@@ -376,6 +400,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 #qr svg { display:block; width:100%; height:auto; }
 #lateral .crida { font-size:1.35vw; font-weight:800; text-align:center; }
 #jugadors { font-size:1.05vw; color:var(--fluix); text-align:center; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; flex:none; }
+#cAv { font-size:9vw; line-height:1; }
 #cClas { list-style:none; padding:0; width:52vw; }
 #cClas li { display:flex; gap:1.4vw; align-items:baseline; font-size:2.3vw; padding:.7vw 0; border-bottom:1px solid var(--vora); text-align:left; }
 #cClas b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -437,13 +462,14 @@ label { display:block; font-weight:600; margin-bottom:6px; }
   <form id="fJuga">
     <div class="camp"><label for="nom">El teu nom</label><input id="nom" maxlength="30" autocomplete="off" enterkeyhint="go" required>
       <p class="nota" style="margin-top:6px">Sortirà a la tele i a la classificació.</p></div>
+    <div class="camp"><label id="lAv">El teu avatar</label><div id="avatars" role="group" aria-labelledby="lAv"></div></div>
     <div class="fila"><button>Entra</button><button type="button" class="suau" id="bTorna" hidden>Torna</button></div>
   </form>
   <div id="sDins" hidden><h2>Ja hi són</h2><p id="dins"></p></div>
 </main>
 <main class="pagina" id="pJoc" hidden>
   <h1>Què vols cantar?</h1>
-  <p style="margin:-8px 0 16px">Jugues com a <b id="joNom"></b>. <button type="button" id="bNom" style="background:none;color:var(--groc);padding:8px;min-height:44px">Canvia el nom</button></p>
+  <p style="margin:-8px 0 16px"><span id="joAv" style="font-size:26px;vertical-align:-3px"></span> <b id="joNom"></b> <button type="button" id="bNom" style="background:none;color:var(--groc);padding:8px;min-height:44px">Canvia nom o avatar</button></p>
   <div class="camp"><label for="qui">Qui canta aquesta cançó</label><input id="qui" maxlength="30" autocomplete="off">
     <p class="nota" style="margin-top:6px">Si canteu en grup, posa-hi tots els noms. El grup tindrà nota pròpia.</p></div>
   <form id="fCerca">
@@ -465,7 +491,7 @@ label { display:block; font-weight:600; margin-bottom:6px; }
 <?php else: ?>
 <main class="tv">
   <div id="escena"><div id="video"><div id="yt"></div></div>
-    <div id="cartell"><div class="sobre" id="cSobre"></div><div class="gran" id="cGran">Karaoke</div><ol id="cClas" hidden></ol><div class="sota" id="cSota">Prem per activar el so i la reproducció automàtica</div><button id="bComenca">Comença</button></div>
+    <div id="cartell"><div class="sobre" id="cSobre"></div><div id="cAv"></div><div class="gran" id="cGran">Karaoke</div><ol id="cClas" hidden></ol><div class="sota" id="cSota">Prem per activar el so i la reproducció automàtica</div><button id="bComenca">Comença</button></div>
   </div>
   <aside id="lateral">
     <div id="qr"></div><div class="crida">Escaneja i demana cançó</div>
@@ -497,6 +523,7 @@ async function api(accio, dades = {}) {
   return r;
 }
 function el(tag, props = {}, ...fills) { const e = Object.assign(document.createElement(tag), props); e.append(...fills); return e; }
+const llistaJug = e => e.jugadors.map((n, i) => e.avatars[i] + '\u00a0' + n).join('  ');
 const nota = n => String(n).replace('.', ',') + ' ★';
 function formulari(id, f) { const x = $(id); if (x) x.onsubmit = async ev => { ev.preventDefault(); try { await f(); } catch (e) { avis(e.message); } }; }
 
@@ -511,14 +538,25 @@ if ($('bNova')) $('bNova').onclick = async () => {
 /* ---------- Mòbil ---------- */
 if (VISTA === 'mobil') {
   let estat = null, dibuixat = '';
-  let canviant = false;
+  let canviant = false, tria = mem.get('karaoke-av');
+  const AVATARS = <?= $js(AVATARS) ?>;
+  const pintaAvatars = () => {
+    let agafats = estat.avatars.filter((a, i) => estat.jugadors[i] !== estat.jo);
+    if (AVATARS.every(a => agafats.includes(a))) agafats = [];
+    const lliures = AVATARS.filter(a => !agafats.includes(a));
+    if (!lliures.includes(tria)) tria = lliures[Math.floor(Math.random() * lliures.length)];
+    $('avatars').replaceChildren(...AVATARS.map(a => {
+      const b = el('button', { type:'button', textContent:a, disabled:agafats.includes(a), onclick:() => { tria = a; for (const x of $('avatars').children) x.setAttribute('aria-pressed', x === b); } });
+      b.setAttribute('aria-pressed', a === tria); return b;
+    }));
+  };
   $('nom').value = mem.get('karaoke-qui');
   const pagina = () => { const joc = !!(estat && estat.jo) && !canviant; $('pJoc').hidden = !joc; $('pEntrada').hidden = joc; $('bTorna').hidden = !canviant; };
-  $('bNom').onclick = () => { canviant = true; $('nom').value = estat.jo; pagina(); $('nom').focus(); };
+  $('bNom').onclick = () => { canviant = true; $('nom').value = estat.jo; tria = estat.joAv || tria; pintaAvatars(); pagina(); $('nom').focus(); };
   $('bTorna').onclick = () => { canviant = false; pagina(); };
   formulari('fJuga', async () => {
-    const e = await api('juga', { nom:$('nom').value });
-    canviant = false; mem.set('karaoke-qui', e.jo); pinta(e); scrollTo(0, 0);
+    const e = await api('juga', { nom:$('nom').value, av:tria });
+    canviant = false; mem.set('karaoke-av', e.joAv); mem.set('karaoke-qui', e.jo); pinta(e); scrollTo(0, 0);
   });
 
   const pinta = e => {
@@ -531,15 +569,16 @@ if (VISTA === 'mobil') {
     $('lq').textContent = e.cerca ? 'Cançó o artista' : 'Enllaç de YouTube';
     $('ajuda').textContent = e.cerca ? 'També pots enganxar un enllaç de YouTube.' : 'Busca la versió karaoke a YouTube, copia l\'enllaç i enganxa\'l aquí.';
     $('bCerca').textContent = e.cerca ? 'Busca' : 'Mira';
-    $('joNom').textContent = e.jo;
-    $('sDins').hidden = !e.jugadors.length; $('dins').textContent = e.jugadors.join(', ');
+    if (!e.jo || canviant) pintaAvatars();
+    $('joNom').textContent = e.jo; $('joAv').textContent = e.joAv;
+    $('sDins').hidden = !e.jugadors.length; $('dins').textContent = llistaJug(e);
     $('sClas').hidden = !e.classificacio.length;
     $('clas').replaceChildren(...e.classificacio.map((x, i) => el('li', {},
-      el('div', { className:'txt' }, el('b', { textContent:(i + 1) + '. ' + x.qui }), el('span', { textContent:x.n === 1 ? '1 cançó' : x.n + ' cançons' })),
+      el('div', { className:'txt' }, el('b', { textContent:(i + 1) + '. ' + x.av + ' ' + x.qui }), el('span', { textContent:x.n === 1 ? '1 cançó' : x.n + ' cançons' })),
       el('div', { className:'punts', textContent:nota(x.nota) }))));
     $('sAra').hidden = !e.ara;
     if (e.ara) {
-      $('araQui').textContent = e.ara.qui; $('araTitol').textContent = e.ara.titol;
+      $('araQui').textContent = e.ara.av + ' ' + e.ara.qui; $('araTitol').textContent = e.ara.titol;
       $('bSalta').hidden = !e.amfitrio;
       $('vots').hidden = e.ara.meva;
       $('vots').replaceChildren(...[1,2,3,4,5].map(n => {
@@ -549,7 +588,7 @@ if (VISTA === 'mobil') {
     }
     $('cuaBuida').hidden = e.cua.length > 0;
     $('cua').replaceChildren(...e.cua.map((x, i) => {
-      const li = el('li', {}, el('div', { className:'txt' }, el('b', { textContent:(i+1) + '. ' + x.qui }), el('span', { textContent:x.titol })));
+      const li = el('li', {}, el('div', { className:'txt' }, el('b', { textContent:(i+1) + '. ' + x.av + ' ' + x.qui }), el('span', { textContent:x.titol })));
       if (e.amfitrio && i > 0) { li.append(el('button', { className:'suau', textContent:'Primer', onclick:() => fes('puja', { qid:x.qid }) })); }
       if (e.amfitrio || x.meva) li.append(el('button', { className:'suau', textContent:'Treu', onclick:() => fes('treu', { qid:x.qid }) }));
       return li;
@@ -590,17 +629,17 @@ if (VISTA === 'tv') {
 
   let yt = null, estat = null, fase = 'parat', qid = '', rellotge, ocupat = false, torn = 0;
   // fases: parat (abans de començar) · espera · intro · canta · nota
-  const cartell = (sobre, gran, sota) => { $('cSobre').textContent = sobre; $('cGran').textContent = gran; $('cSota').textContent = sota; $('cClas').hidden = true; $('cartell').className = ''; $('cartell').hidden = false; };
+  const cartell = (sobre, gran, sota, av = '') => { $('cAv').textContent = av; $('cAv').hidden = !av; $('cSobre').textContent = sobre; $('cGran').textContent = gran; $('cSota').textContent = sota; $('cClas').hidden = true; $('cartell').className = ''; $('cartell').hidden = false; };
   const cartellClas = sota => {
     cartell('', 'Classificació', sota);
     $('cartell').className = 'clas'; $('cClas').hidden = false;
-    $('cClas').replaceChildren(...estat.classificacio.slice(0, 6).map((x, i) => el('li', {}, el('span', { textContent:i + 1 }), el('b', { textContent:x.qui }), el('i', { textContent:nota(x.nota) }))));
+    $('cClas').replaceChildren(...estat.classificacio.slice(0, 6).map((x, i) => el('li', {}, el('span', { textContent:i + 1 }), el('b', { textContent:x.av + ' ' + x.qui }), el('i', { textContent:nota(x.nota) }))));
   };
   const compte = (n, cada, fi) => { clearInterval(rellotge); cada(n); rellotge = setInterval(() => { if (--n <= 0) { clearInterval(rellotge); fi(); } else cada(n); }, 1000); };
 
   function intro(a) {
     fase = 'intro'; qid = a.qid; yt.stopVideo(); $('bPausa').textContent = 'Pausa';
-    compte(8, n => cartell('Al micro! Comença en ' + n, a.qui, a.titol), () => { fase = 'canta'; $('cartell').hidden = true; yt.loadVideoById(a.id); });
+    compte(8, n => cartell('Al micro! Comença en ' + n, a.qui, a.titol, a.av), () => { fase = 'canta'; $('cartell').hidden = true; yt.loadVideoById(a.id); });
   }
   function acaba() {
     if (fase !== 'canta') return;
@@ -608,7 +647,7 @@ if (VISTA === 'tv') {
     compte(16, n => { const a = estat.ara; if (!a) return;
       const seg = estat.cua[0] ? 'Després: ' + estat.cua[0].qui : 'Vota des del mòbil';
       if (n <= 7 && estat.classificacio.length > 1) return cartellClas(seg);
-      cartell(a.nvots ? a.qui + ' s\'emporta' : 'Un aplaudiment per a', a.nvots ? nota(a.mitjana) : a.qui, a.nvots ? a.nvots + (a.nvots === 1 ? ' vot' : ' vots') + '. ' + seg : seg);
+      cartell(a.nvots ? a.qui + ' s\'emporta' : 'Un aplaudiment per a', a.nvots ? nota(a.mitjana) : a.qui, a.nvots ? a.nvots + (a.nvots === 1 ? ' vot' : ' vots') + '. ' + seg : seg, a.av);
     }, seguent);
   }
   async function seguent() {
@@ -621,9 +660,9 @@ if (VISTA === 'tv') {
   function rep(e) {
     estat = e; pintaQr(e.codi);
     const caben = 7;
-    $('cuaTv').replaceChildren(...e.cua.slice(0, caben).map(x => el('li', {}, el('b', { textContent:x.qui }), el('span', { textContent:x.titol }))),
+    $('cuaTv').replaceChildren(...e.cua.slice(0, caben).map(x => el('li', {}, el('b', { textContent:x.av + ' ' + x.qui }), el('span', { textContent:x.titol }))),
       ...(e.cua.length > caben ? [el('li', { textContent:'i ' + (e.cua.length - caben) + ' més' })] : []));
-    $('jugadors').textContent = e.jugadors.length ? 'Hi som: ' + e.jugadors.join(', ') : '';
+    $('jugadors').textContent = e.jugadors.length ? llistaJug(e) : '';
     if (fase === 'parat') return;
     if (e.ara) { if (e.ara.qid !== qid) intro(e.ara); return; }
     if (qid || fase !== 'espera') { clearInterval(rellotge); yt.stopVideo(); }
