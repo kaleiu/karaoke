@@ -149,6 +149,13 @@ function munta_ronda(array &$d, int $r): void {
     $d['ara'] = array_shift($d['cua']) + ['vots' => []];
 }
 
+/** Passa l'actuació actual a la llista de fetes, amb la nota. */
+function desa_actuacio(array &$d): void {
+    $f = $d['ara'] + ['afi' => null];
+    $d['fetes'][] = ['jug' => $f['jug'], 'ronda' => $f['ronda'], 'nota' => nota_final($f), 'public' => mitjana($f['vots']),
+        'afi' => $f['ronda'] === 4 ? null : $f['afi']]; // fent el pallasso no es mesura l'afinació
+}
+
 /** Ronda on s'aplicaria el comodí si es fes servir ara mateix; 0 si no es pot. */
 function ronda_comodi(array $d, string $k): int {
     $j = $d['joc'];
@@ -273,6 +280,23 @@ function api_joc(string $accio, array $p, array $d, string $mobil, bool $amf): ?
                     if (falten_canco($d, 1)) throw new Avis('Encara hi ha jugadors que no han triat cançó.');
                 }
                 munta_ronda($d, $r);
+                return estat($d, $mobil);
+            });
+
+        case 'saltaronda': // a mitja ronda o abans de començar-la
+            return dades(function (&$d) use ($p, $mobil) {
+                $n = (int)($p['n'] ?? 0);
+                $j = &$d['joc'];
+                if (!($j['fase'] === 'canta' && $j['ronda'] === $n) && !($j['fase'] === 'resum' && $j['ronda'] + 1 === $n)) return estat($d, $mobil);
+                if (!empty($d['ara']['rev'])) desa_actuacio($d); // la nota ja s'havia ensenyat
+                $d['ara'] = null;
+                $d['cua'] = [];
+                $j['ronda'] = $n;
+                $j['fase'] = $n === 5 ? 'final' : 'resum';
+                $han = [];
+                foreach ($d['fetes'] as $x) if ($x['ronda'] === $n) $han = array_merge($han, $x['jug']);
+                foreach ($j['comodi'] as $k => $r) if ($r === $n && !in_array($k, $han, true)) unset($j['comodi'][$k]); // no l'ha pogut fer servir
+                unset($j);
                 return estat($d, $mobil);
             });
 

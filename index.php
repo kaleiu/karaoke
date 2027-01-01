@@ -351,11 +351,8 @@ function api(string $accio, array $p): array {
             return dades(function (&$d) use ($p, $mobil) {
                 if (($d['ara']['qid'] ?? '') === (string)($p['de'] ?? '')) {
                     if ($d['ara']) {
-                        if (en_joc($d)) {
-                            $f = $d['ara'] + ['afi' => null];
-                            $r4 = $f['ronda'] === 4; // fent el pallasso no es mesura l'afinació
-                            $d['fetes'][] = ['jug' => $f['jug'], 'ronda' => $f['ronda'], 'nota' => nota_final($f), 'public' => mitjana($f['vots']), 'afi' => $r4 ? null : $f['afi']];
-                        } else $d['fetes'][] = ['titol' => $d['ara']['titol'], 'qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara']), 'mobil' => $d['ara']['mobil']];
+                        if (en_joc($d)) desa_actuacio($d);
+                        else $d['fetes'][] = ['titol' => $d['ara']['titol'], 'qui' => $d['ara']['qui'], 'nota' => nota_final($d['ara']), 'mobil' => $d['ara']['mobil']];
                     }
                     $s = array_shift($d['cua']);
                     $d['ara'] = $s ? $s + ['vots' => []] : null;
@@ -594,6 +591,7 @@ body { background-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.or
 #cuaTv b { display:block; font-size:1.25vw; }
 #cuaTv span { color:var(--fluix); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #mandos { display:grid; grid-template-columns:1fr 1fr; gap:.6vw; }
+#bRondaFora[hidden] + #bSurt { grid-column:span 2; }
 #mandos button { padding:.6vw; font-size:.95vw; min-height:0; }
 </style>
 </head>
@@ -695,7 +693,7 @@ body { background-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.or
     <div id="ronda" hidden></div>
     <ol id="jugadors"></ol>
     <ol id="cuaTv"></ol>
-    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bAltre">Un altre vídeo</button><button class="suau" id="bPle">Pantalla gran</button><button class="suau" id="bSurt" style="grid-column:span 2">Surt</button></div>
+    <div id="mandos"><button class="suau" id="bPausa">Pausa</button><button class="suau" id="bSalta">Salta</button><button class="suau" id="bAltre">Un altre vídeo</button><button class="suau" id="bPle">Pantalla gran</button><button class="suau" id="bRondaFora" hidden>Salta la ronda</button><button class="suau" id="bSurt">Surt</button></div>
   </aside>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
@@ -1104,6 +1102,7 @@ if (VISTA === 'tv') {
   }
   function pintaRonda(temps = '') {
     const j = estat.joc, r = j && j.ronda;
+    $('bRondaFora').hidden = !j || j.fase !== 'canta';
     $('ronda').hidden = !r || j.fase === 'final';
     if (r) $('ronda').replaceChildren('Ronda ' + r.n + ' de 5: ' + r.nom, ...(temps ? [el('b', { textContent:temps })] : []));
   }
@@ -1134,7 +1133,7 @@ if (VISTA === 'tv') {
       if (a.ronda === 5) parts.push('Val doble: ' + nota(a.final * 2) + ' punts');
       if (a.comodi) parts.push('🃏 Doble per a ' + a.comodi);
       if (a.final !== null) {
-        cartell(a.qui + ' s\'emporta', nota(a.final), parts.join('  ·  ') + '. ' + seg, a.av);
+        cartell(a.qui + (a.qui.includes(' i ') ? ' s\'emporten' : ' s\'emporta'), nota(a.final), parts.join('  ·  ') + '. ' + seg, a.av);
         if (a.det) extra(el('div', { className:'detall' }, ...['Afinació', 'Estabilitat', 'Constància', 'Expressió'].map((t, i) => {
           const b = el('i'); b.style.width = Math.max(2, a.det[i] * 100) + '%';
           return el('div', {}, el('span', { textContent:t }), el('b', { textContent:Math.round(a.det[i] * 100) + '%' }), el('u', {}, b));
@@ -1166,6 +1165,11 @@ if (VISTA === 'tv') {
     if (!a.id) return pintaTria(a);
     if (a.qid !== qid) reprenOIntro(a);
   }
+  const saltaRonda = (n, mig) => {
+    const perd = mig ? ' Les notes dels que ja han cantat es mantenen; els altres no sumaran punts.' : ' Ningú no hi sumarà punts.';
+    if (confirm('Vols saltar la ronda ' + n + '?' + perd)) mana('saltaronda', { n });
+  };
+  $('bRondaFora').onclick = () => { if (estat && estat.joc && estat.joc.fase === 'canta' && fase !== 'parat') saltaRonda(estat.joc.ronda.n, true); };
   const botoRonda = (text, n, off) => { const b = el('button', { className:'mou', textContent:text, disabled:off, onclick:() => mana('ronda', { n }) }); return b; };
   let salaVista = '';
   function pintaSala(j) {
@@ -1183,7 +1187,8 @@ if (VISTA === 'tv') {
     const j = estat.joc, s = j.seguent, k = JSON.stringify([s, j.falten]); if (k === salaVista) return; salaVista = k;
     cartell('Ronda ' + s.n + ' de 5', s.nom, j.falten.length ? 'Encara han de triar cançó: ' + j.falten.join(', ') : 'Quan estigueu a punt, comenceu');
     extra(el('p', { textContent:s.text }), el('div', {}, botoRonda(j.falten.length ? 'Comença igualment' : 'Comença la ronda', s.n, false), ' ',
-      el('button', { className:'mou suau', textContent:'Repeteix la ronda ' + j.ronda.n, onclick:() => { if (confirm('Vols repetir la ronda ' + j.ronda.n + '? S\'esborren les seves notes.')) mana('enrere', { n:j.ronda.n }); } })));
+      el('button', { className:'mou suau', textContent:'Salta la ronda ' + s.n, onclick:() => saltaRonda(s.n, false) }), ' ',
+      el('button', { className:'mou suau', id:'bRepeteix', textContent:'Repeteix la ronda ' + j.ronda.n, onclick:() => { if (confirm('Vols repetir la ronda ' + j.ronda.n + '? S\'esborren les seves notes.')) mana('enrere', { n:j.ronda.n }); } })));
   }
   function sorteig(e, n) {
     fase = 'ordre'; qid = ''; salaVista = '';
